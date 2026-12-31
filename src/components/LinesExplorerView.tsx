@@ -1,14 +1,18 @@
 import { useState } from 'react';
-import { ChevronDown, ChevronUp, ArrowRight } from 'lucide-react';
-import { LINE_ORDER, LineId, STATION_MAP, TRAM_LINES } from '../data/tramNetwork';
+import { ArrowLeftRight, ArrowRight, ChevronDown, ChevronUp } from 'lucide-react';
+import { Direction, LINE_ORDER, LineId, STATION_MAP, TRAM_LINES } from '../data/tramNetwork';
+import { getLineSummary, getLocalNow } from '../utils/schedule';
 import { LineBadge } from './LineBadge';
 
 interface LinesExplorerViewProps {
-  onOpenStop: (stopId: string, lineId: LineId) => void;
+  now: Date;
+  onOpenStop: (stopId: string, lineId: LineId, direction: Direction) => void;
 }
 
-export function LinesExplorerView({ onOpenStop }: LinesExplorerViewProps) {
-  const [expandedLine, setExpandedLine] = useState<LineId>('L3');
+export function LinesExplorerView({ now, onOpenStop }: LinesExplorerViewProps) {
+  const [expandedLine, setExpandedLine] = useState<LineId | null>('L3');
+  const [direction, setDirection] = useState<Direction>(0);
+  const today = getLocalNow(now).dateKey;
 
   return (
     <div className="space-y-6">
@@ -30,7 +34,8 @@ export function LinesExplorerView({ onOpenStop }: LinesExplorerViewProps) {
         {LINE_ORDER.map((lineId) => {
           const line = TRAM_LINES[lineId];
           const isOpen = expandedLine === lineId;
-          const totalMin = line.stops[line.stops.length - 1].offsetMinutes;
+          const { stops, offsets } = line.patterns[direction];
+          const totalMin = offsets[offsets.length - 1];
 
           return (
             <section
@@ -39,7 +44,7 @@ export function LinesExplorerView({ onOpenStop }: LinesExplorerViewProps) {
             >
               <button
                 type="button"
-                onClick={() => setExpandedLine(isOpen ? ('' as LineId) : lineId)}
+                onClick={() => setExpandedLine(isOpen ? null : lineId)}
                 aria-expanded={isOpen}
                 className="w-full p-5 flex items-start justify-between gap-4 text-left hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors cursor-pointer"
               >
@@ -50,7 +55,10 @@ export function LinesExplorerView({ onOpenStop }: LinesExplorerViewProps) {
                       {line.originName} — {line.destinationName}
                     </h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                      {line.zoneInfo} · {line.frequencySummary} · {totalMin} min trayecto · {line.stops.length} paradas
+                      {line.zoneInfo} · {totalMin} min de trayecto · {stops.length} paradas
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                      {getLineSummary(lineId, today)}
                     </p>
                   </div>
                 </div>
@@ -70,15 +78,23 @@ export function LinesExplorerView({ onOpenStop }: LinesExplorerViewProps) {
                       {line.notes}
                     </p>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => setDirection((d) => (d === 0 ? 1 : 0))}
+                    className="mb-3 min-h-[44px] px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ArrowLeftRight className="h-4 w-4" aria-hidden="true" />
+                    Hacia {direction === 0 ? line.destinationName : line.originName}
+                  </button>
                   <ol className="space-y-0">
-                    {line.stops.map((stop, idx) => {
-                      const station = STATION_MAP[stop.stopId];
+                    {stops.map((stopId, idx) => {
+                      const station = STATION_MAP[stopId];
                       const isFirst = idx === 0;
-                      const isLast = idx === line.stops.length - 1;
-                      const otherLines = station?.lines.filter((l) => l !== lineId) ?? [];
+                      const isLast = idx === stops.length - 1;
+                      const otherLines = station.lines.filter((l) => l !== lineId);
 
                       return (
-                        <li key={stop.stopId} className="relative flex items-stretch">
+                        <li key={stopId} className="relative flex items-stretch">
                           {/* Track graphic */}
                           <div className="w-6 flex flex-col items-center shrink-0">
                             <span
@@ -109,12 +125,12 @@ export function LinesExplorerView({ onOpenStop }: LinesExplorerViewProps) {
 
                           <button
                             type="button"
-                            onClick={() => onOpenStop(stop.stopId, lineId)}
+                            onClick={() => onOpenStop(stopId, lineId, isLast && !isFirst ? (direction === 0 ? 1 : 0) : direction)}
                             className="flex-1 min-h-[44px] pl-3 pr-2 py-2 flex items-center justify-between gap-3 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors text-left cursor-pointer group"
                           >
                             <div className="flex items-center gap-2 min-w-0">
                               <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                                {station?.name ?? stop.stopId}
+                                {station.name}
                               </span>
                               {otherLines.length > 0 && (
                                 <span className="text-[11px] text-slate-400 dark:text-slate-500 whitespace-nowrap">
@@ -124,7 +140,7 @@ export function LinesExplorerView({ onOpenStop }: LinesExplorerViewProps) {
                             </div>
                             <div className="flex items-center gap-2 shrink-0">
                               <span className="font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                                {stop.offsetMinutes === 0 ? 'Salida' : `${stop.offsetMinutes} min`}
+                                {offsets[idx] === 0 ? 'Salida' : `${offsets[idx]} min`}
                               </span>
                               <ArrowRight
                                 className="h-3.5 w-3.5 text-slate-400 group-hover:text-slate-700 dark:group-hover:text-slate-200 transition-colors"
