@@ -1,0 +1,6 @@
+{
+  "name": "TRAM Alacant Horarios",
+  "description": "Consulta en tiempo real el próximo TRAM en Alicante por estación y línea. Optimizado para móvil y despliegue estático en GitHub Pages.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
