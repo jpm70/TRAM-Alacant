@@ -14,31 +14,31 @@ import {
   Star,
 } from 'lucide-react';
 import {
-  DayType,
   Direction,
   LineId,
   STATION_MAP,
+  TIMETABLE,
   TRAM_LINES,
 } from '../data/tramNetwork';
 import {
-  SeasonMode,
-  computeFrequencyBetween,
+  addDays,
+  computeProgress,
   formatCountdown,
+  formatDateLong,
+  formatDateShort,
+  formatMinutesToHHMM,
   formatShortEta,
-  generateDeparturesForStop,
-  getCombinedDeparturesForStop,
-  getDayType,
-  getDayTypeLabel,
+  getBoardingStatus,
+  getDayDepartures,
   getDirectionLabel,
-  getLineStopsWindow,
+  getLocalNow,
+  getRouteStops,
   getUpcomingDepartures,
-  isTerminusForDirection,
+  hasTimetable,
+  isoToKey,
+  keyToIso,
 } from '../utils/schedule';
-import {
-  CustomScheduleOverrides,
-  getLeaveInSeconds,
-  getReachability,
-} from '../utils/transitFeatures';
+import { getLeaveInSeconds, getReachability } from '../utils/transitFeatures';
 import { LineBadge } from './LineBadge';
 
 export interface ActiveAlarm {
@@ -55,10 +55,9 @@ interface DeparturesViewProps {
   stopId: string;
   lineSelection: LineId | 'ALL';
   direction: Direction;
-  dayTypeOverride: DayType | null;
-  season: SeasonMode;
+  /** Fecha AAAAMMDD; null = hoy en vivo */
+  selectedDate: string | null;
   walkMinutes: number;
-  customOverrides: CustomScheduleOverrides | null;
   now: Date;
   isFavorite: boolean;
   activeAlarm: ActiveAlarm | null;
@@ -68,28 +67,19 @@ interface DeparturesViewProps {
   onSelectLine: (line: LineId | 'ALL') => void;
   onSelectStop: (stopId: string, lineId: LineId) => void;
   onSwapDirection: () => void;
-  onChangeDayType: (dayType: DayType | null) => void;
+  onChangeDate: (dateKey: string | null) => void;
   onToggleFavorite: () => void;
   onToggleAlarm: (alarm: ActiveAlarm | null) => void;
   onShareLink: () => Promise<boolean>;
   onOpenSettings: () => void;
 }
 
-const DAY_OPTIONS: Array<{ value: DayType | null; label: string }> = [
-  { value: null, label: 'Hoy' },
-  { value: 'laborable', label: 'Laborable' },
-  { value: 'sabado', label: 'Sábado' },
-  { value: 'festivo', label: 'Festivo' },
-];
-
 export function DeparturesView({
   stopId,
   lineSelection,
   direction,
-  dayTypeOverride,
-  season,
+  selectedDate,
   walkMinutes,
-  customOverrides,
   now,
   isFavorite,
   activeAlarm,
@@ -99,7 +89,7 @@ export function DeparturesView({
   onSelectLine,
   onSelectStop,
   onSwapDirection,
-  onChangeDayType,
+  onChangeDate,
   onToggleFavorite,
   onToggleAlarm,
   onShareLink,
@@ -116,41 +106,27 @@ export function DeparturesView({
         ? lineSelection
         : station.lines[0];
 
-  const activeDayType = dayTypeOverride ?? getDayType(now);
+  const today = getLocalNow(now).dateKey;
+  const tomorrow = addDays(today, 1);
+  const isLive = selectedDate === null || selectedDate === today;
+  const viewDate = isLive ? today : selectedDate;
   const currentLine = effectiveLineId ? TRAM_LINES[effectiveLineId] : null;
   const lineColor = currentLine?.color ?? '#0F172A';
 
-  const upcoming = useMemo(() => {
-    const overrides = customOverrides ?? undefined;
-    if (effectiveLineId === null) {
-      return getCombinedDeparturesForStop(
-        stopId,
-        direction,
-        now,
-        10,
-        dayTypeOverride ?? undefined,
-        season,
-        overrides
-      );
-    }
-    return getUpcomingDepartures(
-      effectiveLineId,
-      stopId,
-      direction,
-      now,
-      10,
-      dayTypeOverride ?? undefined,
-      season,
-      overrides
-    );
-  }, [effectiveLineId, stopId, direction, now, dayTypeOverride, season, customOverrides]);
+  const lineChoice = effectiveLineId ?? 'ALL';
+  const upcoming = useMemo(
+    () => (isLive ? getUpcomingDepartures(lineChoice, stopId, direction, now, 10) : []),
+    [isLive, lineChoice, stopId, direction, now]
+  );
+  const dayDepartures = useMemo(
+    () => getDayDepartures(lineChoice, stopId, direction, viewDate),
+    [lineChoice, stopId, direction, viewDate]
+  );
 
   const nextTram = upcoming[0] ?? null;
   const followingTrams = upcoming.slice(1, 8);
-  const headwayMin = computeFrequencyBetween(upcoming);
-  const isTerminus =
-    effectiveLineId !== null &&
-    isTerminusForDirection(effectiveLineId, stopId, direction);
+  const boarding = getBoardingStatus(lineChoice, stopId, direction);
+  const cannotBoard = boarding !== 'ok';
 
   const firstReachable = useMemo(() => {
     if (walkMinutes <= 0) return nextTram;
@@ -165,7 +141,7 @@ export function DeparturesView({
     firstReachable && activeAlarm?.departureId === firstReachable.id;
 
   const leaveInSec =
-    firstReachable && walkMinutes > 0 && !firstReachable.isTomorrow
+    firstReachable && walkMinutes > 0
       ? getLeaveInSeconds(firstReachable.secondsRemaining, walkMinutes)
       : null;
 
@@ -184,52 +160,34 @@ export function DeparturesView({
     return opp === 0 ? 'Norte / Playa' : 'Alicante centro';
   }, [effectiveLineId, direction]);
 
-  const routeWindow = useMemo(() => {
-    const targetLine = effectiveLineId ?? nextTram?.lineId ?? station.lines[0];
-    return {
-      lineId: targetLine,
-      ...getLineStopsWindow(targetLine, stopId, direction),
-    };
-  }, [effectiveLineId, nextTram?.lineId, station.lines, stopId, direction]);
+  const routeLineId = effectiveLineId ?? nextTram?.lineId ?? station.lines[0];
+  const routeStops = getRouteStops(routeLineId, stopId, direction, nextTram?.trip);
 
   const fullDayByHour = useMemo(() => {
-    if (!showFullDay || !effectiveLineId || isTerminus) return [];
-    const mins = generateDeparturesForStop(
-      effectiveLineId,
-      stopId,
-      direction,
-      activeDayType,
-      season,
-      customOverrides ?? undefined
-    );
-    const groups = new Map<number, string[]>();
-    for (const m of mins) {
-      const hour = Math.floor(m / 60) % 24;
-      const list = groups.get(hour) ?? [];
-      list.push(String(m % 60).padStart(2, '0'));
-      groups.set(hour, list);
+    const groups = new Map<number, typeof dayDepartures>();
+    for (const dep of dayDepartures) {
+      const hour = Math.floor(dep.minutes / 60);
+      groups.set(hour, [...(groups.get(hour) ?? []), dep]);
     }
-    return Array.from(groups.entries()).map(([hour, minutesList]) => ({
-      hour: String(hour).padStart(2, '0'),
-      minutesList,
-    }));
-  }, [
-    showFullDay,
-    effectiveLineId,
-    isTerminus,
-    stopId,
-    direction,
-    activeDayType,
-    season,
-    customOverrides,
-  ]);
+    return Array.from(groups.entries());
+  }, [dayDepartures]);
 
-  const progressRatio = useMemo(() => {
-    if (!nextTram || nextTram.isTomorrow) return 0;
-    const capSeconds = (headwayMin ? Math.max(headwayMin, 10) : 20) * 60;
-    const elapsed = capSeconds - Math.min(nextTram.secondsRemaining, capSeconds);
-    return Math.max(0.06, Math.min(1, elapsed / capSeconds));
-  }, [nextTram, headwayMin]);
+  // Trenes que no llegan al final habitual de su línea.
+  const isShortTrip = (dep: (typeof dayDepartures)[number]) => {
+    const { stops } = TRAM_LINES[dep.lineId].patterns[direction];
+    const end = stops.indexOf(dep.destinationId);
+    return dep.destinationId !== 'benidorm-intermodal' && end !== stops.length - 1;
+  };
+  const shortDestinations = [
+    ...new Set(
+      dayDepartures
+        .filter(isShortTrip)
+        .map((d) => `${d.lineId} hasta ${STATION_MAP[d.destinationId].name}`)
+    ),
+  ];
+  const showTable = showFullDay || !isLive;
+
+  const progressRatio = nextTram && !nextTram.isTomorrow ? computeProgress(nextTram.secondsRemaining) : 0;
 
   const handleShareClick = async () => {
     const ok = await onShareLink();
@@ -282,10 +240,8 @@ export function DeparturesView({
                 <h1 className="mt-1 text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white truncate">
                   {station.name}
                 </h1>
-                <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                  {station.municipality} · Zona {station.zone} · {getDayTypeLabel(activeDayType)}
-                  {season === 'verano' ? ' · Tramnochador' : ''}
-                  {customOverrides ? ' · JSON propio' : ''}
+                <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
+                  {station.municipality} · Zona {station.zone} · {formatDateLong(viewDate)}
                 </p>
               </button>
 
@@ -398,7 +354,7 @@ export function DeparturesView({
               <div className="flex items-start justify-between gap-2.5">
                 <div className="min-w-0">
                   <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                    Próximo tram · sentido
+                    {isLive ? 'Próximo tram · sentido' : `Salidas del ${formatDateLong(viewDate)}`}
                   </p>
                   <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white mt-0.5 leading-snug">
                     Hacia {directionTitle}
@@ -406,7 +362,7 @@ export function DeparturesView({
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {!isTerminus && firstReachable && (
+                  {firstReachable && (
                     <button
                       type="button"
                       onClick={handleAlarmClick}
@@ -444,13 +400,19 @@ export function DeparturesView({
               </div>
 
               {/* Big countdown display */}
-              {isTerminus ? (
+              {cannotBoard ? (
                 <div className="py-6 text-center space-y-3 bg-slate-50 dark:bg-slate-800/40 rounded-xl px-4">
                   <p className="text-base font-bold text-slate-900 dark:text-slate-100">
-                    Fin de trayecto en este sentido
+                    {boarding === 'terminus'
+                      ? 'Fin de trayecto en este sentido'
+                      : 'El tram no para aquí en este sentido'}
                   </p>
                   <p className="text-sm text-slate-600 dark:text-slate-400">
-                    {station.name} es la estación terminal hacia {directionTitle}. Invierte el sentido para ver las salidas.
+                    {boarding === 'terminus'
+                      ? `${station.name} es la última parada hacia ${directionTitle}. Invierte el sentido para ver las salidas.`
+                      : direction === 1
+                        ? 'La Playa de San Juan se recorre en bucle de sentido único. Sube hacia Plaza La Coruña: el tram continúa desde allí hacia Alicante.'
+                        : 'La Playa de San Juan se recorre en bucle de sentido único: aquí solo paran los trenes hacia Alicante.'}
                   </p>
                   <button
                     type="button"
@@ -490,12 +452,6 @@ export function DeparturesView({
                   <div className="flex items-center justify-between gap-3 text-xs sm:text-sm">
                     <p className="text-slate-500 dark:text-slate-400 truncate">
                       Destino {nextTram.destination}
-                      {headwayMin
-                        ? effectiveLineId
-                          ? ` · cada ~${headwayMin} min`
-                          : ` · siguiente en ${headwayMin} min`
-                        : ''}
-                      {nextTram.isTramnochador ? ' · Nocturno' : ''}
                     </p>
                     <p className="sm:hidden font-mono text-base font-semibold tabular-nums text-slate-900 dark:text-slate-100 whitespace-nowrap shrink-0">
                       {nextTram.isTomorrow ? 'Mañana ' : ''}
@@ -542,7 +498,7 @@ export function DeparturesView({
                         className="inline-flex items-center gap-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
                       >
                         <Footprints className="h-3.5 w-3.5" aria-hidden="true" />
-                        Configurar minutos andando para aviso &ldquo;Sal ya&rdquo;
+                        Indicar minutos andando para el aviso &ldquo;Sal ya&rdquo;
                       </button>
                     )}
 
@@ -553,57 +509,82 @@ export function DeparturesView({
                     )}
                   </div>
                 </div>
+              ) : dayDepartures.length > 0 ? (
+                <div className="grid grid-cols-3 gap-3">
+                  {[
+                    ['Primero', formatMinutesToHHMM(dayDepartures[0].minutes)],
+                    ['Último', formatMinutesToHHMM(dayDepartures[dayDepartures.length - 1].minutes)],
+                    ['Trenes', String(dayDepartures.length)],
+                  ].map(([label, value]) => (
+                    <div key={label}>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">{label}</p>
+                      <p className="font-mono text-2xl sm:text-3xl font-semibold tabular-nums text-slate-900 dark:text-white mt-0.5">
+                        {value}
+                      </p>
+                    </div>
+                  ))}
+                </div>
               ) : (
                 <div className="py-6 text-center text-sm text-slate-500 dark:text-slate-400">
-                  No hay salidas próximas disponibles para este sentido.
+                  {hasTimetable(viewDate)
+                    ? 'No hay salidas en este sentido en esta fecha.'
+                    : 'FGV todavía no ha publicado el horario de esta fecha.'}
                 </div>
               )}
 
-              {/* Day type segmented control */}
-              <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              {/* Fecha del horario */}
+              <div className="pt-3.5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  Tipo de horario
+                  Día del horario
                 </span>
-                <div
-                  role="group"
-                  aria-label="Seleccionar tipo de día"
-                  className="grid grid-cols-4 sm:inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800/90 gap-0.5 w-full sm:w-auto"
-                >
-                  {DAY_OPTIONS.map((opt) => {
-                    const active = dayTypeOverride === opt.value;
-                    return (
-                      <button
-                        key={opt.label}
-                        type="button"
-                        onClick={() => onChangeDayType(opt.value)}
-                        aria-pressed={active}
-                        className={`min-h-[36px] px-2 sm:px-3 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-white dark:bg-[#111827] text-slate-950 dark:text-white shadow-sm'
-                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
+                <div role="group" aria-label="Elegir día" className="flex items-center gap-1.5">
+                  {[
+                    { key: null, label: 'Hoy', active: isLive },
+                    { key: tomorrow, label: 'Mañana', active: selectedDate === tomorrow },
+                  ].map((opt) => (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      onClick={() => onChangeDate(opt.key)}
+                      aria-pressed={opt.active}
+                      className={`min-h-[44px] px-3 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
+                        opt.active
+                          ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                  <input
+                    type="date"
+                    aria-label="Elegir otra fecha"
+                    value={keyToIso(viewDate)}
+                    min={keyToIso(today)}
+                    max={keyToIso(TIMETABLE.validTo)}
+                    onChange={(e) => {
+                      const key = isoToKey(e.target.value);
+                      onChangeDate(!key || key === today ? null : key);
+                    }}
+                    className="h-11 px-2 rounded-xl bg-slate-100 dark:bg-slate-800 dark:[color-scheme:dark] text-xs font-semibold text-slate-800 dark:text-slate-100"
+                  />
                 </div>
               </div>
             </div>
           </section>
 
           {/* Upcoming Departures Board */}
-          {!isTerminus && followingTrams.length > 0 && (
+          {!cannotBoard && dayDepartures.length > 0 && (
             <section
               aria-label="Siguientes horarios"
               className="bg-white dark:bg-[#111827] rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden"
             >
               <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
                 <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                  Siguientes salidas
+                  {isLive ? 'Siguientes salidas' : 'Horario completo'}
                 </h2>
                 <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                  {followingTrams.length} próximos pasos
+                  {dayDepartures.length} trenes en el día
                 </span>
               </div>
 
@@ -632,8 +613,7 @@ export function DeparturesView({
                             {dep.destination}
                           </p>
                           <p className="text-xs text-slate-500 dark:text-slate-400">
-                            {dep.isTomorrow ? 'Mañana · ' : ''}
-                            {dep.isTramnochador ? 'Tramnochador' : getDayTypeLabel(dep.dayType)}
+                            {dep.isTomorrow ? 'Mañana' : 'Hoy'}
                             {walkMinutes > 0 && (
                               <>
                                 {' · '}
@@ -671,9 +651,8 @@ export function DeparturesView({
                 })}
               </ul>
 
-              {effectiveLineId && (
-                <div className="border-t border-slate-100 dark:border-slate-800">
-                  <button
+              <div className="border-t border-slate-100 dark:border-slate-800">
+                  {isLive && <button
                     type="button"
                     onClick={() => setShowFullDay((prev) => !prev)}
                     aria-expanded={showFullDay}
@@ -682,40 +661,49 @@ export function DeparturesView({
                     <span>
                       {showFullDay
                         ? 'Ocultar horario completo del día'
-                        : `Ver todas las salidas (${getDayTypeLabel(activeDayType)})`}
+                        : 'Ver todas las salidas de hoy'}
                     </span>
                     {showFullDay ? (
                       <ChevronUp className="h-4.5 w-4.5" />
                     ) : (
                       <ChevronDown className="h-4.5 w-4.5" />
                     )}
-                  </button>
+                  </button>}
 
-                  {showFullDay && (
+                  {showTable && (
                     <div className="px-5 pb-5 pt-2 border-t border-slate-100 dark:border-slate-800">
                       <div className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                        {fullDayByHour.map(({ hour, minutesList }) => (
+                        {fullDayByHour.map(([hour, deps]) => (
                           <div key={hour} className="py-2 flex items-baseline gap-4">
                             <span className="font-mono text-sm font-bold text-slate-900 dark:text-slate-100 tabular-nums w-8 shrink-0">
-                              {hour}h
+                              {String(hour % 24).padStart(2, '0')}h
                             </span>
-                            <div className="flex flex-wrap gap-x-3 gap-y-1">
-                              {minutesList.map((mm) => (
+                            <div className="flex flex-wrap gap-x-3 gap-y-1.5">
+                              {deps.map((dep) => (
                                 <span
-                                  key={`${hour}-${mm}`}
-                                  className="font-mono text-sm text-slate-600 dark:text-slate-300 tabular-nums"
+                                  key={`${dep.lineId}-${dep.minutes}-${dep.destinationId}`}
+                                  title={`${dep.lineId} hacia ${STATION_MAP[dep.destinationId].name}`}
+                                  className="font-mono text-sm text-slate-700 dark:text-slate-200 tabular-nums border-b-2"
+                                  style={{ borderColor: TRAM_LINES[dep.lineId].color }}
                                 >
-                                  {mm}
+                                  {String(dep.minutes % 60).padStart(2, '0')}
+                                  {isShortTrip(dep) ? '*' : ''}
                                 </span>
                               ))}
                             </div>
                           </div>
                         ))}
                       </div>
+                      <p className="pt-3 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                        {effectiveLineId === null && 'El color del subrayado indica la línea. '}
+                        {shortDestinations.length > 0 &&
+                          `* Recorrido parcial: ${shortDestinations.join(', ')}. `}
+                        {fullDayByHour.some(([hour]) => hour >= 24) &&
+                          'Las últimas filas son de la madrugada siguiente.'}
+                      </p>
                     </div>
                   )}
                 </div>
-              )}
             </section>
           )}
         </div>
@@ -728,21 +716,23 @@ export function DeparturesView({
           >
             <div className="flex items-center justify-between gap-3 mb-4">
               <div className="flex items-center gap-2.5 min-w-0">
-                <LineBadge lineId={routeWindow.lineId} size="sm" />
-                <h2 className="text-base font-bold text-slate-900 dark:text-white truncate">
-                  Recorrido hacia {getDirectionLabel(routeWindow.lineId, direction)}
+                <LineBadge lineId={routeLineId} size="sm" />
+                <h2 className="text-base font-bold text-slate-900 dark:text-white leading-snug">
+                  {nextTram
+                    ? `Tren de las ${nextTram.departureTime} a ${nextTram.destination}`
+                    : `Recorrido hacia ${getDirectionLabel(routeLineId, direction)}`}
                 </h2>
               </div>
               <span className="text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0 tabular-nums">
-                {routeWindow.orderedStops.length} paradas
+                {routeStops.length} paradas
               </span>
             </div>
 
             <ol className="space-y-0">
-              {routeWindow.orderedStops.map((stop, idx) => {
+              {routeStops.map((stop, idx) => {
                 const isFirst = idx === 0;
-                const isLast = idx === routeWindow.orderedStops.length - 1;
-                const color = TRAM_LINES[routeWindow.lineId].color;
+                const isLast = idx === routeStops.length - 1;
+                const color = TRAM_LINES[routeLineId].color;
                 const isPast = stop.status === 'past';
                 const isCurrent = stop.status === 'current';
 
@@ -791,7 +781,7 @@ export function DeparturesView({
 
                     <button
                       type="button"
-                      onClick={() => onSelectStop(stop.stopId, routeWindow.lineId)}
+                      onClick={() => onSelectStop(stop.stopId, routeLineId)}
                       className={`flex-1 min-h-[40px] pl-3 pr-2 py-1.5 flex items-center justify-between gap-2 rounded-lg text-left transition-colors cursor-pointer ${
                         isCurrent
                           ? 'bg-slate-100/90 dark:bg-slate-800/80'
@@ -818,11 +808,10 @@ export function DeparturesView({
                               : 'text-slate-500 dark:text-slate-400'
                         }`}
                       >
-                        {isCurrent
-                          ? 'Estás aquí'
-                          : stop.offsetFromCurrent > 0
-                            ? `+${stop.offsetFromCurrent} min`
-                            : `${stop.offsetFromCurrent} min`}
+                        {stop.time ??
+                          (isCurrent
+                            ? 'Estás aquí'
+                            : `${stop.offsetFromCurrent > 0 ? '+' : ''}${stop.offsetFromCurrent} min`)}
                       </span>
                     </button>
                   </li>
@@ -833,18 +822,19 @@ export function DeparturesView({
 
           <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white/70 dark:bg-[#111827]/70 p-4 text-xs text-slate-600 dark:text-slate-400 space-y-2 leading-relaxed">
             <p className="font-semibold text-slate-800 dark:text-slate-200">
-              Horarios calculados en tu navegador
+              Horario oficial de FGV del {formatDateShort(TIMETABLE.checkedAt)}
             </p>
             <p>
-              Funciona sin servidor y sin conexión (PWA lista para GitHub Pages) usando frecuencias base o el JSON que importes en Ajustes.
+              Son las horas previstas de cada tren, no su posición en tiempo real: no incluyen retrasos ni
+              incidencias. App no oficial, sin relación con FGV.
             </p>
             <a
-              href="https://www.tramalacant.es/horarios/"
+              href="https://www.tramalacant.es/es/consulta-de-horarios-y-planificador/"
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1.5 font-semibold text-slate-900 dark:text-slate-100 hover:underline pt-0.5"
             >
-              Consultar avisos y horarios oficiales FGV
+              Consultar avisos y horarios en la web de FGV
               <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
             </a>
           </div>

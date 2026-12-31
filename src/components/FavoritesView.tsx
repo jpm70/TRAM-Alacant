@@ -1,23 +1,17 @@
 import { ArrowRight, Plus, Star, Trash2 } from 'lucide-react';
-import { DayType, LineId, STATION_MAP, TRAM_LINES } from '../data/tramNetwork';
+import { LineId, STATION_MAP } from '../data/tramNetwork';
 import {
   FavoriteRoute,
-  SeasonMode,
   formatShortEta,
-  getCombinedDeparturesForStop,
   getDirectionLabel,
   getFavoriteKey,
   getUpcomingDepartures,
 } from '../utils/schedule';
-import { CustomScheduleOverrides } from '../utils/transitFeatures';
 import { LineBadge } from './LineBadge';
 
 interface FavoritesViewProps {
   favorites: FavoriteRoute[];
   now: Date;
-  dayTypeOverride?: DayType;
-  season: SeasonMode;
-  customOverrides?: CustomScheduleOverrides;
   onOpenFavorite: (fav: FavoriteRoute) => void;
   onRemoveFavorite: (fav: FavoriteRoute) => void;
   onAddSuggestion: (fav: FavoriteRoute) => void;
@@ -25,12 +19,12 @@ interface FavoritesViewProps {
 
 const SUGGESTED_FAVORITES: Array<{ fav: FavoriteRoute; subtitle: string }> = [
   {
-    fav: { stopId: 'costablanca', lineId: 'L3', direction: 0 },
-    subtitle: 'Playa / Muchavista → El Campello',
+    fav: { stopId: 'costablanca', lineId: 'ALL', direction: 0 },
+    subtitle: 'Hacia El Campello y Benidorm',
   },
   {
-    fav: { stopId: 'costablanca', lineId: 'L3', direction: 1 },
-    subtitle: 'Centro → Luceros',
+    fav: { stopId: 'costablanca', lineId: 'ALL', direction: 1 },
+    subtitle: 'Hacia Luceros',
   },
   {
     fav: { stopId: 'luceros', lineId: 'ALL', direction: 0 },
@@ -45,9 +39,6 @@ const SUGGESTED_FAVORITES: Array<{ fav: FavoriteRoute; subtitle: string }> = [
 export function FavoritesView({
   favorites,
   now,
-  dayTypeOverride,
-  season,
-  customOverrides,
   onOpenFavorite,
   onRemoveFavorite,
   onAddSuggestion,
@@ -86,21 +77,15 @@ export function FavoritesView({
             const station = STATION_MAP[fav.stopId];
             if (!station) return null;
 
-            const upcoming =
-              fav.lineId === 'ALL'
-                ? getCombinedDeparturesForStop(fav.stopId, fav.direction, now, 2, dayTypeOverride, season, customOverrides)
-                : getUpcomingDepartures(fav.lineId, fav.stopId, fav.direction, now, 2, dayTypeOverride, season, customOverrides);
+            const upcoming = getUpcomingDepartures(fav.lineId, fav.stopId, fav.direction, now, 1);
 
             const next = upcoming[0];
             const dirLabel =
               fav.lineId === 'ALL'
                 ? fav.direction === 0
-                  ? 'Salida / Norte'
-                  : 'Hacia Alicante'
+                  ? 'Hacia Norte / Playa'
+                  : 'Hacia Alicante centro'
                 : `Hacia ${getDirectionLabel(fav.lineId, fav.direction)}`;
-
-            const accentColor =
-              fav.lineId === 'ALL' ? '#0F172A' : TRAM_LINES[fav.lineId].color;
 
             return (
               <article
@@ -155,7 +140,7 @@ export function FavoritesView({
                       </div>
                     ) : (
                       <p className="text-sm font-medium text-slate-500 mt-1">
-                        Fin de línea en este sentido
+                        Sin salidas en este sentido
                       </p>
                     )}
                   </div>
@@ -169,11 +154,6 @@ export function FavoritesView({
                     <ArrowRight className="h-3.5 w-3.5" />
                   </button>
                 </div>
-                <span
-                  aria-hidden="true"
-                  className="sr-only"
-                  style={{ color: accentColor }}
-                />
               </article>
             );
           })}

@@ -1,153 +1,53 @@
 # TRAM Alacant Horarios
 
-Aplicación web estática, *mobile-first* e instalable (PWA) para consultar cuándo pasa el próximo **TRAM d'Alacant** por una parada concreta, planificar viajes con transbordos y usarla sin conexión. Funciona **sin backend** ni claves de API y está preparada para desplegarse directamente en **GitHub Pages**.
+Aplicación web para saber cuándo pasa el próximo **TRAM d'Alacant** por tu parada, planificar viajes con transbordos y consultarlo todo sin conexión. Es estática, instalable (PWA) y no usa servidor propio ni claves de API.
 
-> **Aviso sobre los horarios:** Los tiempos mostrados se calculan localmente en el navegador a partir de frecuencias de referencia por línea y tipo de día (**no** están conectados a datos en tiempo real de FGV). Para horarios oficiales actualizados, incidencias o servicios especiales, consulta [tramalacant.es/horarios](https://www.tramalacant.es/horarios/).
+**Abrir la app: https://jpm70.github.io/TRAM-Alacant/**
+
+> **App no oficial, sin relación con FGV.** Los horarios son los que publica FGV, pero son horas **previstas**: no incluyen retrasos, incidencias ni la posición de los trenes. Ante la duda, consulta la [web oficial](https://www.tramalacant.es/es/consulta-de-horarios-y-planificador/).
+
+## De dónde salen los horarios
+
+Del [GTFS oficial de FGV](https://www.tramalacant.es/google_transit_feed/google_transit.zip): cada tren, con su hora de paso por cada parada y los días en que circula, incluidos festivos y servicios especiales.
+
+- `scripts/update-timetable.mjs` lo descarga, lo comprueba y genera `src/data/timetable.json`.
+- El workflow de despliegue lo hace **cada madrugada** y publica la app con los datos del día. Si la descarga falla o el fichero no cuadra (parada desconocida, días sin trenes, horas desordenadas), se queda publicada la versión anterior.
+- La app muestra la fecha del horario y avisa si lleva más de 14 días sin renovarse o ya no cubre el día de hoy.
+
+Las tarifas y la reducción temporal de los bonos están escritas a mano en `src/utils/transitFeatures.ts`, según la [página de tarifas de FGV](https://www.tramalacant.es/ca/tarifes/), y hay que revisarlas cuando cambien.
 
 ## Funcionalidades
 
-- **Próximas salidas y cuenta atrás en vivo:** Selector de parada, línea (`L1`, `L2`, `L3`, `L4`, `L5`, `L9` o `Todas` en estaciones de intercambio), sentido y tipo de día (`Automático`, `Laborable`, `Sábado`, `Festivo`). Incluye cuadro completo de horarios por hora y favoritos guardados en `localStorage`.
-- **Parada más cercana por GPS:** Usa la geolocalización del navegador para calcular en local la distancia y el tiempo estimado a pie hasta las estaciones más próximas.
-- **Indicador «Sal ya» y alarma de salida:** Ajusta tu tiempo andando a la parada (0–25 min) para ver si llegas (*Alcanzas*, *Llegas justo*, *No llegas*) y activa una alarma con sonido, vibración y notificación del navegador.
-- **Planificador de viajes, transbordos y tarifas:** Calcula la ruta más rápida entre dos estaciones (Dijkstra con penalización por transbordo, hasta 2 transbordos), muestra las zonas cruzadas (`A`, `B`, `C`) y estima el precio aproximado (Billete sencillo, Ida y vuelta, Bono 10 / Móbilis y Bono 30).
-- **Mapa esquemático interactivo:** Plano SVG de las líneas L1–L9 con zonas tarifarias y paradas clicables para saltar al planificador o a sus horarios.
-- **Enlaces compartibles:** La selección actual se sincroniza en el hash de la URL (`#<parada>/<linea>/<sentido>`), por ejemplo: `#costablanca/L3/el-campello`.
-- **Modo Verano / Tramnochador:** Permite alternar entre horario habitual y horario extendido de verano / Fogueres en las líneas principales.
-- **Importación y exportación de horarios en JSON:** Carga tus propias bandas de frecuencia desde los ajustes (archivo o pegado directo), descarga la plantilla de ejemplo o restaura los valores por defecto.
-- **PWA sin conexión:** Service worker con caché local para consultar horarios offline, icono instalable en Android/iOS/escritorio y aviso automático cuando no hay conexión.
-- **Diseño adaptable y modo oscuro:** Interfaz pensada para móvil y escritorio, con cambio de tema claro/oscuro.
-
-## Requisitos
-
-- Node.js 20 o superior
-- npm
+- **Próximas salidas** con cuenta atrás, por parada, línea y sentido, y horario completo de cualquier fecha publicada.
+- **Recorrido del próximo tren** con su hora de paso por cada parada.
+- **Planificador** con trenes reales: hora de salida y llegada, transbordos, zonas y precio.
+- **Parada más cercana** por GPS. La ubicación se calcula en el dispositivo y no se envía a ningún sitio.
+- **«Sal ya» y alarma** según lo que tardes andando. La alarma necesita la app abierta.
+- **Mapa esquemático**, favoritos, enlaces compartibles (`#costablanca/L3/luceros`), modo oscuro y uso sin conexión.
 
 ## Uso en local
 
+Hace falta Node.js 22 o superior y [Bun](https://bun.sh).
+
 ```bash
-# Instalar dependencias
-npm install
-
-# Arrancar servidor de desarrollo (http://localhost:3000)
-npm run dev
-
-# Ejecutar tests unitarios de lógica de horarios y rutas
-npx tsx --test src/utils/schedule.test.ts src/utils/transitFeatures.test.ts
-
-# Comprobar tipos con TypeScript
-npm run lint
-
-# Generar build estático en dist/
-npm run build
-
-# Previsualizar el build de producción
-npm run preview
+bun install
+bun run dev        # servidor de desarrollo
+bun run horarios   # renovar el horario desde FGV
+bun run test       # tests
+bun run lint       # tipos
+bun run build      # web estática en dist/
 ```
 
-## Despliegue en GitHub Pages
-
-El proyecto ya tiene configurado `base: './'` en `vite.config.ts` y rutas relativas en el manifiesto PWA, por lo que funciona tanto en un dominio raíz como en un subdirectorio (`https://<usuario>.github.io/<repositorio>/`).
-
-1. Sube el proyecto a un repositorio de GitHub.
-2. En **Settings → Pages → Build and deployment**, elige **GitHub Actions** como origen.
-3. Crea el archivo `.github/workflows/deploy.yml` con el siguiente contenido:
-
-```yaml
-name: Desplegar en GitHub Pages
-
-on:
-  push:
-    branches: ["main"]
-  workflow_dispatch:
-
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: "pages"
-  cancel-in-progress: false
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: npm
-      - run: npm ci
-      - run: npm run build
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: ./dist
-
-  deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-    needs: build
-    steps:
-      - id: deployment
-        uses: actions/deploy-pages@v4
-```
-
-4. Al hacer push a `main`, GitHub Actions compilará y publicará automáticamente el contenido de `dist/`.
-
-## Formato JSON para horarios personalizados
-
-Desde el panel de **Ajustes y horarios** puedes subir o pegar un JSON para sobrescribir las frecuencias de una o varias líneas (`L1`, `L2`, `L3`, `L4`, `L5`, `L9`). Los tiempos se expresan en minutos desde medianoche (se admiten valores hasta `1800` para servicios nocturnos tras las 00:00):
-
-```json
-{
-  "L3": {
-    "laborable": {
-      "outbound": [
-        { "startMinutes": 360, "endMinutes": 480, "everyMinutes": 30 },
-        { "startMinutes": 480, "endMinutes": 1320, "everyMinutes": 20 }
-      ],
-      "inbound": [
-        { "startMinutes": 360, "endMinutes": 1320, "everyMinutes": 20 }
-      ]
-    },
-    "sabado": {
-      "outbound": [
-        { "startMinutes": 390, "endMinutes": 1380, "everyMinutes": 30 }
-      ]
-    },
-    "festivo": {
-      "outbound": [
-        { "startMinutes": 420, "endMinutes": 1320, "everyMinutes": 30 }
-      ]
-    }
-  }
-}
-```
-
-Los cambios se guardan únicamente en el `localStorage` de tu navegador y pueden restablecerse en cualquier momento.
-
-## Estructura del proyecto
+## Estructura
 
 ```text
-public/                     Iconos PWA (SVG, PNG 192/512, maskable y Apple Touch)
-src/
-  components/               Vistas y componentes de interfaz (salidas, viaje, mapa, ajustes, PWA)
-  data/
-    tramNetwork.ts          Líneas L1–L9, paradas, tiempos entre estaciones y frecuencias base
-    stationCoords.ts        Coordenadas WGS84 de las estaciones para el cálculo GPS
-  hooks/
-    usePWA.ts               Instalación de PWA y estado de conexión
-  utils/
-    schedule.ts             Cálculo de horarios, tipo de día, modo verano y búsqueda
-    transitFeatures.ts      GPS, enlaces hash, «Sal ya», Dijkstra, tarifas y parser JSON
-    alarm.ts                Alarma sonora, vibración y notificaciones
-    *.test.ts               Tests unitarios (node:test)
-  App.tsx                   Estado principal, sincronización hash y persistencia local
-  index.css                 Estilos Tailwind CSS v4 y soporte claro/oscuro
-  main.tsx                  Arranque y registro del service worker
+scripts/update-timetable.mjs   GTFS de FGV -> timetable.json
+src/data/timetable.json        Horario generado (no editar a mano)
+src/data/tramNetwork.ts        Líneas y paradas
+src/utils/schedule.ts          Próximas salidas y horario por fecha
+src/utils/transitFeatures.ts   GPS, enlaces, planificador, zonas y tarifas
+src/components/                Pantallas
+.github/workflows/deploy.yml   Tests, renovación diaria y publicación
 ```
 
 ## Tecnologías

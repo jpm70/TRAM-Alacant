@@ -1,499 +1,210 @@
+import timetable from './timetable.json';
+
 export type LineId = 'L1' | 'L2' | 'L3' | 'L4' | 'L5' | 'L9';
 
-export type DayType = 'laborable' | 'sabado' | 'festivo';
-
-/**
- * 0 = outbound (from origin to destination terminus)
- * 1 = inbound (from destination back to origin terminus)
- */
+/** 0 = ida (desde Alicante; en L9, desde Benidorm) · 1 = vuelta */
 export type Direction = 0 | 1;
 
-export interface LineStop {
-  stopId: string;
-  offsetMinutes: number;
+/** Recorrido real de FGV: paradas y minutos transcurridos desde la salida. */
+export interface TripPattern {
+  line: LineId;
+  direction: Direction;
+  stops: string[];
+  offsets: number[];
 }
 
-export interface FrequencyBand {
-  startMinutes: number; // minutes from midnight (e.g. 360 = 06:00)
-  endMinutes: number;   // inclusive last departure from terminus
-  everyMinutes: number; // headway
+export interface Timetable {
+  source: string;
+  /** Fecha (AAAAMMDD) en que se descargó el horario de FGV. */
+  checkedAt: string;
+  validFrom: string;
+  validTo: string;
+  stops: Record<string, { lat: number; lng: number; zones: string[] }>;
+  patterns: TripPattern[];
+  /** servicio -> índice de recorrido -> minutos de salida desde medianoche */
+  services: Record<string, Record<string, number[]>>;
+  calendar: Record<string, string[]>;
 }
+
+/** Generado desde el GTFS oficial por scripts/update-timetable.mjs. No editar a mano. */
+export const TIMETABLE = timetable as unknown as Timetable;
 
 export interface TramLine {
   id: LineId;
   shortName: string;
-  name: string;
-  color: string;       // official badge fill color
-  textColor: string;   // accessible text color on top of color
-  accentText: string;  // high-contrast line text color on light surface
-  darkAccentText: string; // high-contrast line text color on dark surface
+  color: string;
+  textColor: string;
+  originId: string;
   originName: string;
+  destinationId: string;
   destinationName: string;
   zoneInfo: string;
-  frequencySummary: string;
-  notes?: string;
-  stops: LineStop[];
-  schedules: Record<DayType, {
-    outbound: FrequencyBand[];
-    inbound: FrequencyBand[];
-  }>;
+  notes: string;
+  /** Recorrido más habitual en cada sentido: [ida, vuelta] */
+  patterns: [TripPattern, TripPattern];
 }
 
 export interface TramStation {
   id: string;
   name: string;
-  zone: string;
   municipality: string;
+  /** Texto de zona tarifaria, p. ej. «A» o «B/T1» */
+  zone: string;
   lines: LineId[];
   aliases?: string[];
 }
 
-export const STATIONS: TramStation[] = [
+export const LINE_ORDER: LineId[] = ['L1', 'L2', 'L3', 'L4', 'L5', 'L9'];
+
+const STATION_INFO: Array<Omit<TramStation, 'zone' | 'lines'>> = [
   // Trunk & Alicante Centro
-  { id: 'luceros', name: 'Luceros', zone: 'A', municipality: 'Alicante', lines: ['L1', 'L2', 'L3', 'L4'], aliases: ['estels', 'centro'] },
-  { id: 'mercado', name: 'Mercado', zone: 'A', municipality: 'Alicante', lines: ['L1', 'L2', 'L3', 'L4'], aliases: ['mercat', 'rambla'] },
-  { id: 'marq-castillo', name: 'MARQ-Castillo', zone: 'A', municipality: 'Alicante', lines: ['L1', 'L2', 'L3', 'L4'], aliases: ['marq', 'castillo', 'santa barbara'] },
-  { id: 'puerta-del-mar', name: 'Puerta del Mar', zone: 'A', municipality: 'Alicante', lines: ['L5'], aliases: ['porta del mar', 'postiguet', 'playa'] },
-  { id: 'la-marina', name: 'La Marina', zone: 'A', municipality: 'Alicante', lines: ['L5'], aliases: ['marina', 'puerto'] },
-  { id: 'sangueta', name: 'Sangueta', zone: 'A', municipality: 'Alicante', lines: ['L1', 'L3', 'L4', 'L5'] },
-  { id: 'la-isleta', name: 'La Isleta', zone: 'A', municipality: 'Alicante', lines: ['L3', 'L4', 'L5'], aliases: ['isleta', 'albufera'] },
-  { id: 'albufereta', name: 'Albufereta', zone: 'A', municipality: 'Alicante', lines: ['L3', 'L4', 'L5'] },
-  { id: 'lucentum', name: 'Lucentum', zone: 'A', municipality: 'Alicante', lines: ['L1', 'L3', 'L4', 'L5'], aliases: ['intercambiador'] },
+  { id: 'luceros', name: 'Luceros', municipality: 'Alicante', aliases: ['estels', 'centro'] },
+  { id: 'mercado', name: 'Mercado', municipality: 'Alicante', aliases: ['mercat', 'rambla'] },
+  { id: 'marq-castillo', name: 'MARQ-Castillo', municipality: 'Alicante', aliases: ['marq', 'castillo', 'santa barbara'] },
+  { id: 'puerta-del-mar', name: 'Puerta del Mar', municipality: 'Alicante', aliases: ['porta del mar', 'postiguet', 'playa'] },
+  { id: 'la-marina', name: 'La Marina', municipality: 'Alicante', aliases: ['marina', 'puerto'] },
+  { id: 'sangueta', name: 'Sangueta', municipality: 'Alicante' },
+  { id: 'la-isleta', name: 'La Isleta', municipality: 'Alicante', aliases: ['isleta', 'albufera'] },
+  { id: 'albufereta', name: 'Albufereta', municipality: 'Alicante' },
+  { id: 'lucentum', name: 'Lucentum', municipality: 'Alicante', aliases: ['intercambiador'] },
 
   // L3 corridor to El Campello
-  { id: 'condomina', name: 'Condomina', zone: 'A', municipality: 'Alicante', lines: ['L3'], aliases: ['la condomina'] },
-  { id: 'campo-de-golf', name: 'Campo de Golf', zone: 'A', municipality: 'Alicante', lines: ['L3'], aliases: ['golf'] },
-  { id: 'costablanca', name: 'Costablanca', zone: 'A', municipality: 'Alicante', lines: ['L3'], aliases: ['costa blanca', 'playa san juan'] },
-  { id: 'carrabiners', name: 'Carrabiners', zone: 'A', municipality: 'El Campello', lines: ['L3'] },
-  { id: 'muchavista', name: 'Muchavista', zone: 'A', municipality: 'El Campello', lines: ['L3'], aliases: ['playa muchavista'] },
-  { id: 'les-llances', name: 'Les Llances', zone: 'A', municipality: 'El Campello', lines: ['L3'], aliases: ['lances'] },
-  { id: 'fabraquer', name: 'Fabraquer', zone: 'A', municipality: 'El Campello', lines: ['L3'] },
-  { id: 'salesians', name: 'Salesians', zone: 'A', municipality: 'El Campello', lines: ['L3'], aliases: ['salesianos'] },
-  { id: 'pla-barraques', name: 'Pla Barraques', zone: 'A', municipality: 'El Campello', lines: ['L3'] },
-  { id: 'el-campello', name: 'El Campello', zone: 'A', municipality: 'El Campello', lines: ['L1', 'L3'], aliases: ['campello'] },
+  { id: 'condomina', name: 'Condomina', municipality: 'Alicante', aliases: ['la condomina'] },
+  { id: 'campo-de-golf', name: 'Campo de Golf', municipality: 'Alicante', aliases: ['golf'] },
+  { id: 'costablanca', name: 'Costa Blanca', municipality: 'Alicante', aliases: ['costablanca', 'playa san juan'] },
+  { id: 'carrabiners', name: 'Carrabiners', municipality: 'El Campello' },
+  { id: 'muchavista', name: 'Muchavista', municipality: 'El Campello', aliases: ['playa muchavista'] },
+  { id: 'les-llances', name: 'Les Llances', municipality: 'El Campello', aliases: ['lances'] },
+  { id: 'fabraquer', name: 'Fabraquer', municipality: 'El Campello' },
+  { id: 'salesians', name: 'Salesians', municipality: 'El Campello', aliases: ['salesianos'] },
+  { id: 'pla-barraques', name: 'Pla Barraques', municipality: 'El Campello' },
+  { id: 'el-campello', name: 'El Campello', municipality: 'El Campello', aliases: ['campello'] },
 
   // L4 & L5 Playa de San Juan branch
-  { id: 'miriam-blasco', name: 'Miriam Blasco', zone: 'A', municipality: 'Alicante', lines: ['L4', 'L5'] },
-  { id: 'sergio-cardell', name: 'Sergio Cardell', zone: 'A', municipality: 'Alicante', lines: ['L4', 'L5'] },
-  { id: 'tridente', name: 'Tridente', zone: 'A', municipality: 'Alicante', lines: ['L4', 'L5'] },
-  { id: 'av-naciones', name: 'Av. Naciones', zone: 'A', municipality: 'Alicante', lines: ['L4', 'L5'], aliases: ['naciones'] },
-  { id: 'cabo-huertas', name: 'Cabo Huertas', zone: 'A', municipality: 'Alicante', lines: ['L4', 'L5'], aliases: ['cabo de las huertas'] },
-  { id: 'av-benidorm', name: 'Av. Benidorm', zone: 'A', municipality: 'Alicante', lines: ['L4', 'L5'] },
-  { id: 'londres', name: 'Londres', zone: 'A', municipality: 'Alicante', lines: ['L4', 'L5'] },
-  { id: 'plaza-de-la-coruna', name: 'Plaza de La Coruña', zone: 'A', municipality: 'Alicante', lines: ['L4', 'L5'], aliases: ['coruna', 'playa san juan'] },
+  { id: 'miriam-blasco', name: 'Miriam Blasco', municipality: 'Alicante' },
+  { id: 'sergio-cardell', name: 'Sergio Cardell', municipality: 'Alicante' },
+  { id: 'tridente', name: 'Tridente', municipality: 'Alicante' },
+  { id: 'av-naciones', name: 'Av. Naciones', municipality: 'Alicante', aliases: ['naciones'] },
+  { id: 'cabo-huertas', name: 'Cabo Huertas', municipality: 'Alicante', aliases: ['cabo de las huertas'] },
+  { id: 'av-benidorm', name: 'Av. Benidorm', municipality: 'Alicante' },
+  { id: 'londres', name: 'Londres', municipality: 'Alicante' },
+  { id: 'plaza-de-la-coruna', name: 'Plaza de La Coruña', municipality: 'Alicante', aliases: ['coruna', 'playa san juan'] },
+  { id: 'instituto', name: 'Instituto', municipality: 'Alicante' },
+  { id: 'paises-escandinavos', name: 'Países Escandinavos', municipality: 'Alicante' },
+  { id: 'holanda', name: 'Holanda', municipality: 'Alicante' },
 
   // L2 San Vicent del Raspeig
-  { id: 'goteta-plaza-mar-2', name: 'Goteta-Plaza Mar 2', zone: 'A', municipality: 'Alicante', lines: ['L2'], aliases: ['plaza mar', 'goteta'] },
-  { id: 'bulevar-del-pla', name: 'Bulevar del Pla', zone: 'A', municipality: 'Alicante', lines: ['L2'], aliases: ['pla'] },
-  { id: 'garbinet', name: 'Garbinet', zone: 'A', municipality: 'Alicante', lines: ['L2'] },
-  { id: 'hospital', name: 'Hospital', zone: 'A', municipality: 'Alicante', lines: ['L2'], aliases: ['hospital general'] },
-  { id: 'maestro-alonso', name: 'Maestro Alonso', zone: 'A', municipality: 'Alicante', lines: ['L2'] },
-  { id: 'pintor-gaston-castello', name: 'Pintor Gastón Castelló', zone: 'A', municipality: 'Alicante', lines: ['L2'], aliases: ['gaston castello'] },
-  { id: 'virgen-del-remedio', name: 'Virgen del Remedio', zone: 'A', municipality: 'Alicante', lines: ['L2'] },
-  { id: 'ciudad-jardin', name: 'Ciudad Jardín', zone: 'A', municipality: 'Alicante', lines: ['L2'] },
-  { id: 'santa-isabel', name: 'Santa Isabel', zone: 'A', municipality: 'San Vicent del Raspeig', lines: ['L2'] },
-  { id: 'universitat', name: 'Universitat', zone: 'A', municipality: 'San Vicent del Raspeig', lines: ['L2'], aliases: ['ua', 'universidad'] },
-  { id: 'san-vicent-del-raspeig', name: 'San Vicent del Raspeig', zone: 'A', municipality: 'San Vicent del Raspeig', lines: ['L2'], aliases: ['san vicente', 'sant vicent'] },
+  { id: 'goteta-plaza-mar-2', name: 'Goteta-Plaza Mar 2', municipality: 'Alicante', aliases: ['plaza mar', 'goteta'] },
+  { id: 'bulevar-del-pla', name: 'Bulevar del Pla', municipality: 'Alicante', aliases: ['pla'] },
+  { id: 'garbinet', name: 'Garbinet', municipality: 'Alicante' },
+  { id: 'hospital', name: 'Hospital', municipality: 'Alicante', aliases: ['hospital general'] },
+  { id: 'maestro-alonso', name: 'Maestro Alonso', municipality: 'Alicante' },
+  { id: 'pintor-gaston-castello', name: 'Pintor Gastón Castelló', municipality: 'Alicante', aliases: ['gaston castello'] },
+  { id: 'virgen-del-remedio', name: 'Virgen del Remedio', municipality: 'Alicante' },
+  { id: 'ciudad-jardin', name: 'Ciudad Jardín', municipality: 'Alicante' },
+  { id: 'santa-isabel', name: 'Santa Isabel', municipality: 'San Vicent del Raspeig' },
+  { id: 'universitat', name: 'Universitat', municipality: 'San Vicent del Raspeig', aliases: ['ua', 'universidad'] },
+  { id: 'san-vicent-del-raspeig', name: 'San Vicent del Raspeig', municipality: 'San Vicent del Raspeig', aliases: ['san vicente', 'sant vicent'] },
 
   // L1 to Benidorm
-  { id: 'poble-espanyol', name: 'Poble Espanyol', zone: 'B', municipality: 'El Campello', lines: ['L1'] },
-  { id: 'amerador', name: 'Amerador', zone: 'B', municipality: 'El Campello', lines: ['L1'] },
-  { id: 'coveta-fuma', name: 'Coveta Fumà', zone: 'B', municipality: 'El Campello', lines: ['L1'] },
-  { id: 'cala-piteres', name: 'Cala Piteres', zone: 'B', municipality: 'El Campello', lines: ['L1'] },
-  { id: 'venta-lanuza', name: 'Venta Lanuza', zone: 'B', municipality: 'El Campello', lines: ['L1'] },
-  { id: 'paradis', name: 'Paradís', zone: 'B', municipality: 'La Vila Joiosa', lines: ['L1'] },
-  { id: 'vila-joiosa', name: 'Vila Joiosa', zone: 'B', municipality: 'La Vila Joiosa', lines: ['L1'], aliases: ['villajoyosa'] },
-  { id: 'creueta', name: 'Creueta', zone: 'B', municipality: 'La Vila Joiosa', lines: ['L1'] },
-  { id: 'costera-pastor', name: 'Costera Pastor', zone: 'B', municipality: 'La Vila Joiosa', lines: ['L1'] },
-  { id: 'hospital-vila', name: 'Hospital Vila', zone: 'B', municipality: 'La Vila Joiosa', lines: ['L1'] },
-  { id: 'cala-finestrat', name: 'Cala Finestrat', zone: 'B', municipality: 'Finestrat', lines: ['L1'] },
-  { id: 'terra-mitica', name: 'Terra Mítica', zone: 'B', municipality: 'Benidorm', lines: ['L1'] },
-  { id: 'benidorm-intermodal', name: 'Benidorm Intermodal', zone: 'B', municipality: 'Benidorm', lines: ['L1', 'L9'], aliases: ['estacion autobuses'] },
-  { id: 'benidorm', name: 'Benidorm', zone: 'B', municipality: 'Benidorm', lines: ['L1', 'L9'] },
+  { id: 'poble-espanyol', name: 'Poble Espanyol', municipality: 'El Campello' },
+  { id: 'amerador', name: 'Amerador', municipality: 'El Campello' },
+  { id: 'coveta-fuma', name: 'Coveta Fumà', municipality: 'El Campello' },
+  { id: 'cala-piteres', name: 'Cala Piteres', municipality: 'El Campello' },
+  { id: 'venta-lanuza', name: 'Venta Lanuza', municipality: 'El Campello' },
+  { id: 'paradis', name: 'Paradís', municipality: 'La Vila Joiosa' },
+  { id: 'vila-joiosa', name: 'La Vila Joiosa', municipality: 'La Vila Joiosa', aliases: ['villajoyosa'] },
+  { id: 'creueta', name: 'Creueta', municipality: 'La Vila Joiosa' },
+  { id: 'costera-pastor', name: 'Costera Pastor', municipality: 'La Vila Joiosa' },
+  { id: 'hospital-vila', name: 'Hospital Vila', municipality: 'La Vila Joiosa' },
+  { id: 'cala-finestrat', name: 'Cala Finestrat', municipality: 'Finestrat' },
+  { id: 'terra-mitica', name: 'Terra Mítica', municipality: 'Benidorm' },
+  { id: 'benidorm-intermodal', name: 'Benidorm Intermodal', municipality: 'Benidorm', aliases: ['estacion autobuses'] },
+  { id: 'benidorm', name: 'Benidorm', municipality: 'Benidorm' },
 
   // L9 Benidorm to Dénia
-  { id: 'cami-coves', name: 'Camí Coves', zone: 'B', municipality: 'Benidorm', lines: ['L9'] },
-  { id: 'alfas-del-pi', name: "L'Alfàs del Pi", zone: 'B', municipality: "L'Alfàs del Pi", lines: ['L9'], aliases: ['alfaz'] },
-  { id: 'el-albir', name: 'El Albir', zone: 'B', municipality: "L'Alfàs del Pi", lines: ['L9'], aliases: ['albir'] },
-  { id: 'altea', name: 'Altea', zone: 'B', municipality: 'Altea', lines: ['L9'] },
-  { id: 'garganes', name: 'Garganes', zone: 'B', municipality: 'Altea', lines: ['L9'] },
-  { id: 'cap-negret', name: 'Cap Negret', zone: 'B', municipality: 'Altea', lines: ['L9'] },
-  { id: 'olla-de-altea', name: 'Olla de Altea', zone: 'B', municipality: 'Altea', lines: ['L9'] },
-  { id: 'calp', name: 'Calp', zone: 'C', municipality: 'Calp', lines: ['L9'], aliases: ['calpe'] },
-  { id: 'benissa', name: 'Benissa', zone: 'C', municipality: 'Benissa', lines: ['L9'] },
-  { id: 'teulada', name: 'Teulada', zone: 'C', municipality: 'Teulada', lines: ['L9'] },
-  { id: 'gata-de-gorgos', name: 'Gata de Gorgos', zone: 'C', municipality: 'Gata de Gorgos', lines: ['L9'], aliases: ['gata'] },
-  { id: 'la-xara', name: 'La Xara', zone: 'C', municipality: 'Dénia', lines: ['L9'] },
-  { id: 'denia', name: 'Dénia', zone: 'C', municipality: 'Dénia', lines: ['L9'], aliases: ['denia'] },
+  { id: 'cami-coves', name: 'Camí Coves', municipality: 'Benidorm' },
+  { id: 'alfas-del-pi', name: "L'Alfàs del Pi", municipality: "L'Alfàs del Pi", aliases: ['alfaz'] },
+  { id: 'el-albir', name: 'El Albir', municipality: "L'Alfàs del Pi", aliases: ['albir'] },
+  { id: 'altea', name: 'Altea', municipality: 'Altea' },
+  { id: 'garganes', name: 'Garganes', municipality: 'Altea' },
+  { id: 'cap-negret', name: 'Cap Negret', municipality: 'Altea' },
+  { id: 'olla-de-altea', name: 'Olla de Altea', municipality: 'Altea' },
+  { id: 'calp', name: 'Calp', municipality: 'Calp', aliases: ['calpe'] },
+  { id: 'benissa', name: 'Benissa', municipality: 'Benissa' },
+  { id: 'teulada', name: 'Teulada', municipality: 'Teulada' },
+  { id: 'gata-de-gorgos', name: 'Gata de Gorgos', municipality: 'Gata de Gorgos', aliases: ['gata'] },
+  { id: 'la-xara', name: 'La Xara', municipality: 'Dénia' },
+  { id: 'pedrera-vessanes', name: 'Pedrera-Vessanes', municipality: 'Dénia' },
+  { id: 'bosc-de-diana', name: 'Bosc de Diana', municipality: 'Dénia' },
+  { id: 'denia', name: 'Dénia', municipality: 'Dénia' },
 ];
 
-export const TRAM_LINES: Record<LineId, TramLine> = {
-  L1: {
-    id: 'L1',
-    shortName: 'L1',
-    name: 'Luceros — Benidorm',
-    color: '#D9272E',
-    textColor: '#FFFFFF',
-    accentText: '#B91C1C',
-    darkAccentText: '#F87171',
-    originName: 'Luceros',
-    destinationName: 'Benidorm',
-    zoneInfo: 'Zonas A · B',
-    frequencySummary: 'Cada 30 min',
-    notes: 'Servicio semidirecto entre Luceros y El Campello (no para en Costablanca).',
-    stops: [
-      { stopId: 'luceros', offsetMinutes: 0 },
-      { stopId: 'mercado', offsetMinutes: 2 },
-      { stopId: 'marq-castillo', offsetMinutes: 5 },
-      { stopId: 'sangueta', offsetMinutes: 7 },
-      { stopId: 'lucentum', offsetMinutes: 12 },
-      { stopId: 'el-campello', offsetMinutes: 27 },
-      { stopId: 'poble-espanyol', offsetMinutes: 31 },
-      { stopId: 'amerador', offsetMinutes: 34 },
-      { stopId: 'coveta-fuma', offsetMinutes: 37 },
-      { stopId: 'cala-piteres', offsetMinutes: 40 },
-      { stopId: 'venta-lanuza', offsetMinutes: 44 },
-      { stopId: 'paradis', offsetMinutes: 51 },
-      { stopId: 'vila-joiosa', offsetMinutes: 54 },
-      { stopId: 'creueta', offsetMinutes: 56 },
-      { stopId: 'costera-pastor', offsetMinutes: 58 },
-      { stopId: 'hospital-vila', offsetMinutes: 61 },
-      { stopId: 'cala-finestrat', offsetMinutes: 66 },
-      { stopId: 'terra-mitica', offsetMinutes: 69 },
-      { stopId: 'benidorm-intermodal', offsetMinutes: 72 },
-      { stopId: 'benidorm', offsetMinutes: 75 },
-    ],
-    schedules: {
-      laborable: {
-        outbound: [
-          { startMinutes: 355, endMinutes: 1335, everyMinutes: 30 },
-        ],
-        inbound: [
-          { startMinutes: 365, endMinutes: 1315, everyMinutes: 30 },
-        ],
-      },
-      sabado: {
-        outbound: [
-          { startMinutes: 370, endMinutes: 1330, everyMinutes: 30 },
-        ],
-        inbound: [
-          { startMinutes: 375, endMinutes: 1305, everyMinutes: 30 },
-        ],
-      },
-      festivo: {
-        outbound: [
-          { startMinutes: 385, endMinutes: 1315, everyMinutes: 30 },
-        ],
-        inbound: [
-          { startMinutes: 390, endMinutes: 1290, everyMinutes: 30 },
-        ],
-      },
-    },
-  },
-  L2: {
-    id: 'L2',
-    shortName: 'L2',
-    name: 'Luceros — San Vicent del Raspeig',
-    color: '#008752',
-    textColor: '#FFFFFF',
-    accentText: '#046A41',
-    darkAccentText: '#34D399',
-    originName: 'Luceros',
-    destinationName: 'San Vicent del Raspeig',
-    zoneInfo: 'Zona A',
-    frequencySummary: 'Cada 10–15 min',
-    notes: 'Conexión directa con el Hospital General y la Universidad de Alicante.',
-    stops: [
-      { stopId: 'luceros', offsetMinutes: 0 },
-      { stopId: 'mercado', offsetMinutes: 2 },
-      { stopId: 'marq-castillo', offsetMinutes: 5 },
-      { stopId: 'goteta-plaza-mar-2', offsetMinutes: 8 },
-      { stopId: 'bulevar-del-pla', offsetMinutes: 10 },
-      { stopId: 'garbinet', offsetMinutes: 12 },
-      { stopId: 'hospital', offsetMinutes: 15 },
-      { stopId: 'maestro-alonso', offsetMinutes: 17 },
-      { stopId: 'pintor-gaston-castello', offsetMinutes: 19 },
-      { stopId: 'virgen-del-remedio', offsetMinutes: 21 },
-      { stopId: 'ciudad-jardin', offsetMinutes: 23 },
-      { stopId: 'santa-isabel', offsetMinutes: 26 },
-      { stopId: 'universitat', offsetMinutes: 28 },
-      { stopId: 'san-vicent-del-raspeig', offsetMinutes: 31 },
-    ],
-    schedules: {
-      laborable: {
-        outbound: [
-          { startMinutes: 355, endMinutes: 420, everyMinutes: 15 },
-          { startMinutes: 430, endMinutes: 1240, everyMinutes: 10 },
-          { startMinutes: 1255, endMinutes: 1390, everyMinutes: 15 },
-        ],
-        inbound: [
-          { startMinutes: 350, endMinutes: 425, everyMinutes: 15 },
-          { startMinutes: 435, endMinutes: 1245, everyMinutes: 10 },
-          { startMinutes: 1260, endMinutes: 1380, everyMinutes: 15 },
-        ],
-      },
-      sabado: {
-        outbound: [
-          { startMinutes: 380, endMinutes: 1370, everyMinutes: 15 },
-        ],
-        inbound: [
-          { startMinutes: 375, endMinutes: 1365, everyMinutes: 15 },
-        ],
-      },
-      festivo: {
-        outbound: [
-          { startMinutes: 390, endMinutes: 1350, everyMinutes: 15 },
-        ],
-        inbound: [
-          { startMinutes: 385, endMinutes: 1345, everyMinutes: 15 },
-        ],
-      },
-    },
-  },
-  L3: {
-    id: 'L3',
-    shortName: 'L3',
-    name: 'Luceros — El Campello',
-    color: '#F59E0B',
-    textColor: '#1E1605',
-    accentText: '#B45309',
-    darkAccentText: '#FBBF24',
-    originName: 'Luceros',
-    destinationName: 'El Campello',
-    zoneInfo: 'Zona A',
-    frequencySummary: 'Cada 20–30 min',
-    notes: 'Da servicio a Albufereta, Costablanca y toda la playa de Muchavista.',
-    stops: [
-      { stopId: 'luceros', offsetMinutes: 0 },
-      { stopId: 'mercado', offsetMinutes: 2 },
-      { stopId: 'marq-castillo', offsetMinutes: 5 },
-      { stopId: 'sangueta', offsetMinutes: 7 },
-      { stopId: 'la-isleta', offsetMinutes: 9 },
-      { stopId: 'albufereta', offsetMinutes: 11 },
-      { stopId: 'lucentum', offsetMinutes: 13 },
-      { stopId: 'condomina', offsetMinutes: 15 },
-      { stopId: 'campo-de-golf', offsetMinutes: 16 },
-      { stopId: 'costablanca', offsetMinutes: 18 },
-      { stopId: 'carrabiners', offsetMinutes: 20 },
-      { stopId: 'muchavista', offsetMinutes: 22 },
-      { stopId: 'les-llances', offsetMinutes: 24 },
-      { stopId: 'fabraquer', offsetMinutes: 26 },
-      { stopId: 'salesians', offsetMinutes: 28 },
-      { stopId: 'pla-barraques', offsetMinutes: 30 },
-      { stopId: 'el-campello', offsetMinutes: 32 },
-    ],
-    schedules: {
-      laborable: {
-        outbound: [
-          { startMinutes: 364, endMinutes: 424, everyMinutes: 30 },
-          { startMinutes: 442, endMinutes: 1282, everyMinutes: 20 },
-          { startMinutes: 1304, endMinutes: 1394, everyMinutes: 30 },
-        ],
-        inbound: [
-          { startMinutes: 358, endMinutes: 418, everyMinutes: 30 },
-          { startMinutes: 438, endMinutes: 1278, everyMinutes: 20 },
-          { startMinutes: 1300, endMinutes: 1390, everyMinutes: 30 },
-        ],
-      },
-      sabado: {
-        outbound: [
-          { startMinutes: 374, endMinutes: 434, everyMinutes: 30 },
-          { startMinutes: 454, endMinutes: 1274, everyMinutes: 20 },
-          { startMinutes: 1294, endMinutes: 1384, everyMinutes: 30 },
-        ],
-        inbound: [
-          { startMinutes: 368, endMinutes: 428, everyMinutes: 30 },
-          { startMinutes: 448, endMinutes: 1268, everyMinutes: 20 },
-          { startMinutes: 1288, endMinutes: 1378, everyMinutes: 30 },
-        ],
-      },
-      festivo: {
-        outbound: [
-          { startMinutes: 384, endMinutes: 1344, everyMinutes: 30 },
-        ],
-        inbound: [
-          { startMinutes: 378, endMinutes: 1338, everyMinutes: 30 },
-        ],
-      },
-    },
-  },
-  L4: {
-    id: 'L4',
-    shortName: 'L4',
-    name: 'Luceros — Plaza de La Coruña',
-    color: '#1A5FB4',
-    textColor: '#FFFFFF',
-    accentText: '#1D4ED8',
-    darkAccentText: '#60A5FA',
-    originName: 'Luceros',
-    destinationName: 'Plaza de La Coruña',
-    zoneInfo: 'Zona A',
-    frequencySummary: 'Cada 30 min',
-    notes: 'Recorrido por Cabo de las Huertas y avenida de la Playa de San Juan.',
-    stops: [
-      { stopId: 'luceros', offsetMinutes: 0 },
-      { stopId: 'mercado', offsetMinutes: 2 },
-      { stopId: 'marq-castillo', offsetMinutes: 5 },
-      { stopId: 'sangueta', offsetMinutes: 7 },
-      { stopId: 'la-isleta', offsetMinutes: 9 },
-      { stopId: 'albufereta', offsetMinutes: 11 },
-      { stopId: 'lucentum', offsetMinutes: 13 },
-      { stopId: 'miriam-blasco', offsetMinutes: 15 },
-      { stopId: 'sergio-cardell', offsetMinutes: 17 },
-      { stopId: 'tridente', offsetMinutes: 19 },
-      { stopId: 'av-naciones', offsetMinutes: 21 },
-      { stopId: 'cabo-huertas', offsetMinutes: 23 },
-      { stopId: 'av-benidorm', offsetMinutes: 25 },
-      { stopId: 'londres', offsetMinutes: 27 },
-      { stopId: 'plaza-de-la-coruna', offsetMinutes: 29 },
-    ],
-    schedules: {
-      laborable: {
-        outbound: [
-          { startMinutes: 356, endMinutes: 1376, everyMinutes: 30 },
-        ],
-        inbound: [
-          { startMinutes: 368, endMinutes: 1388, everyMinutes: 30 },
-        ],
-      },
-      sabado: {
-        outbound: [
-          { startMinutes: 366, endMinutes: 1356, everyMinutes: 30 },
-        ],
-        inbound: [
-          { startMinutes: 378, endMinutes: 1368, everyMinutes: 30 },
-        ],
-      },
-      festivo: {
-        outbound: [
-          { startMinutes: 386, endMinutes: 1346, everyMinutes: 30 },
-        ],
-        inbound: [
-          { startMinutes: 398, endMinutes: 1358, everyMinutes: 30 },
-        ],
-      },
-    },
-  },
-  L5: {
-    id: 'L5',
-    shortName: 'L5',
-    name: 'Puerta del Mar — Plaza de La Coruña',
-    color: '#0086B3',
-    textColor: '#FFFFFF',
-    accentText: '#0369A1',
-    darkAccentText: '#38BDF8',
-    originName: 'Puerta del Mar',
-    destinationName: 'Plaza de La Coruña',
-    zoneInfo: 'Zona A',
-    frequencySummary: 'Cada 30 min',
-    notes: 'Enlace costero entre el Postiguet, la Marina y Playa de San Juan.',
-    stops: [
-      { stopId: 'puerta-del-mar', offsetMinutes: 0 },
-      { stopId: 'la-marina', offsetMinutes: 2 },
-      { stopId: 'sangueta', offsetMinutes: 4 },
-      { stopId: 'la-isleta', offsetMinutes: 6 },
-      { stopId: 'albufereta', offsetMinutes: 8 },
-      { stopId: 'lucentum', offsetMinutes: 10 },
-      { stopId: 'miriam-blasco', offsetMinutes: 12 },
-      { stopId: 'sergio-cardell', offsetMinutes: 14 },
-      { stopId: 'tridente', offsetMinutes: 16 },
-      { stopId: 'av-naciones', offsetMinutes: 18 },
-      { stopId: 'cabo-huertas', offsetMinutes: 20 },
-      { stopId: 'av-benidorm', offsetMinutes: 22 },
-      { stopId: 'londres', offsetMinutes: 24 },
-      { stopId: 'plaza-de-la-coruna', offsetMinutes: 26 },
-    ],
-    schedules: {
-      laborable: {
-        outbound: [
-          { startMinutes: 371, endMinutes: 1361, everyMinutes: 30 },
-        ],
-        inbound: [
-          { startMinutes: 383, endMinutes: 1373, everyMinutes: 30 },
-        ],
-      },
-      sabado: {
-        outbound: [
-          { startMinutes: 381, endMinutes: 1341, everyMinutes: 30 },
-        ],
-        inbound: [
-          { startMinutes: 393, endMinutes: 1353, everyMinutes: 30 },
-        ],
-      },
-      festivo: {
-        outbound: [
-          { startMinutes: 401, endMinutes: 1331, everyMinutes: 30 },
-        ],
-        inbound: [
-          { startMinutes: 413, endMinutes: 1343, everyMinutes: 30 },
-        ],
-      },
-    },
-  },
-  L9: {
-    id: 'L9',
-    shortName: 'L9',
-    name: 'Benidorm — Dénia',
-    color: '#4A4E54',
-    textColor: '#FFFFFF',
-    accentText: '#334155',
-    darkAccentText: '#CBD5E1',
-    originName: 'Benidorm',
-    destinationName: 'Dénia',
-    zoneInfo: 'Zonas B · C',
-    frequencySummary: 'Cada 60 min',
-    notes: 'Enlace con la Marina Alta (Altea, Calp, Teulada y Dénia).',
-    stops: [
-      { stopId: 'benidorm', offsetMinutes: 0 },
-      { stopId: 'benidorm-intermodal', offsetMinutes: 3 },
-      { stopId: 'cami-coves', offsetMinutes: 6 },
-      { stopId: 'alfas-del-pi', offsetMinutes: 12 },
-      { stopId: 'el-albir', offsetMinutes: 16 },
-      { stopId: 'altea', offsetMinutes: 22 },
-      { stopId: 'garganes', offsetMinutes: 24 },
-      { stopId: 'cap-negret', offsetMinutes: 27 },
-      { stopId: 'olla-de-altea', offsetMinutes: 30 },
-      { stopId: 'calp', offsetMinutes: 42 },
-      { stopId: 'benissa', offsetMinutes: 56 },
-      { stopId: 'teulada', offsetMinutes: 64 },
-      { stopId: 'gata-de-gorgos', offsetMinutes: 73 },
-      { stopId: 'la-xara', offsetMinutes: 82 },
-      { stopId: 'denia', offsetMinutes: 88 },
-    ],
-    schedules: {
-      laborable: {
-        outbound: [
-          { startMinutes: 370, endMinutes: 1270, everyMinutes: 60 },
-        ],
-        inbound: [
-          { startMinutes: 350, endMinutes: 1250, everyMinutes: 60 },
-        ],
-      },
-      sabado: {
-        outbound: [
-          { startMinutes: 370, endMinutes: 1270, everyMinutes: 60 },
-        ],
-        inbound: [
-          { startMinutes: 350, endMinutes: 1250, everyMinutes: 60 },
-        ],
-      },
-      festivo: {
-        outbound: [
-          { startMinutes: 430, endMinutes: 1270, everyMinutes: 60 },
-        ],
-        inbound: [
-          { startMinutes: 410, endMinutes: 1250, everyMinutes: 60 },
-        ],
-      },
-    },
-  },
-};
-
-export const LINE_ORDER: LineId[] = ['L1', 'L2', 'L3', 'L4', 'L5', 'L9'];
+export const STATIONS: TramStation[] = STATION_INFO.map((info) => ({
+  ...info,
+  zone: TIMETABLE.stops[info.id].zones.join('/'),
+  lines: LINE_ORDER.filter((line) =>
+    TIMETABLE.patterns.some((p) => p.line === line && p.stops.includes(info.id))
+  ),
+}));
 
 export const STATION_MAP: Record<string, TramStation> = Object.fromEntries(
   STATIONS.map((s) => [s.id, s])
 );
 
+/** Recorrido de cabecera a cabecera; si FGV lo corta por obras, el más largo que quede. */
+function mainPattern(line: LineId, direction: Direction, terminals: string[]): TripPattern {
+  const candidates = TIMETABLE.patterns.filter(
+    (p) => p.line === line && p.direction === direction
+  );
+  return (
+    candidates.find(
+      (p) => p.stops[0] === terminals[0] && p.stops[p.stops.length - 1] === terminals[1]
+    ) ?? [...candidates].sort((a, b) => b.stops.length - a.stops.length)[0]
+  );
+}
+
+function defineLine(
+  id: LineId,
+  color: string,
+  textColor: string,
+  originId: string,
+  destinationId: string,
+  zoneInfo: string,
+  notes: string
+): TramLine {
+  return {
+    id,
+    shortName: id,
+    color,
+    textColor,
+    originId,
+    originName: STATION_MAP[originId].name,
+    destinationId,
+    destinationName: STATION_MAP[destinationId].name,
+    zoneInfo,
+    notes,
+    patterns: [
+      mainPattern(id, 0, [originId, destinationId]),
+      mainPattern(id, 1, [destinationId, originId]),
+    ],
+  };
+}
+
+// Colores oficiales del GTFS de FGV; el del texto se elige por contraste.
+export const TRAM_LINES: Record<LineId, TramLine> = {
+  L1: defineLine('L1', '#CE142B', '#FFFFFF', 'luceros', 'benidorm', 'Zonas A · B',
+    'Para en todas las estaciones. Algunos trenes siguen hasta Benidorm Intermodal o solo cubren una parte del recorrido.'),
+  L2: defineLine('L2', '#00B23C', '#04210D', 'luceros', 'san-vicent-del-raspeig', 'Zona A',
+    'Conexión directa con el Hospital General y la Universidad de Alicante.'),
+  L3: defineLine('L3', '#FBC817', '#1E1605', 'luceros', 'el-campello', 'Zona A',
+    'Comparte recorrido con la L1 entre Luceros y El Campello.'),
+  L4: defineLine('L4', '#CEA8CE', '#2A1030', 'luceros', 'plaza-de-la-coruna', 'Zona A',
+    'Bucle de sentido único en la Playa de San Juan: la ida pasa por Cabo Huertas y Londres; la vuelta, por Instituto y Holanda.'),
+  L5: defineLine('L5', '#005396', '#FFFFFF', 'puerta-del-mar', 'plaza-de-la-coruna', 'Zona A',
+    'Mismo bucle que la L4 en la Playa de San Juan. Algunos trenes van a El Campello o salen de Sangueta.'),
+  L9: defineLine('L9', '#A2A3A5', '#111827', 'benidorm', 'denia', 'Zonas B · C',
+    'Enlace con la Marina Alta (Altea, Calp, Teulada y Dénia).'),
+};
+
 export const DEFAULT_STOP_ID = 'costablanca';
-export const DEFAULT_LINE_ID: LineId = 'L3';

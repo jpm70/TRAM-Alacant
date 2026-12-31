@@ -1,115 +1,82 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { TIMETABLE } from '../data/tramNetwork';
+import { addDays } from './schedule';
 import {
-  calculateFares,
   decodeRouteHash,
   encodeRouteHash,
-  findBestRoute,
   findNearestStations,
-  formatDistance,
+  getFares,
+  getJourneyZones,
   getReachability,
-  haversineDistanceKm,
-  parseCustomScheduleOverrides,
+  planJourneys,
 } from './transitFeatures';
-import { getUpcomingDepartures } from './schedule';
 
-test('GPS nearest station returns Costablanca when near Playa Muchavista / Costablanca', () => {
-  const nearest = findNearestStations(38.3815, -0.4178, 3);
-  assert.equal(nearest[0].station.id, 'costablanca');
-  assert.ok(nearest[0].distanceKm < 0.1);
-  assert.equal(nearest[0].walkMinutes, 1);
-  assert.ok(formatDistance(0.35).includes('m'));
-  assert.ok(formatDistance(2.4).includes('km'));
+const day = addDays(TIMETABLE.validFrom, 2);
+
+test('la parada más cercana usa las coordenadas reales', () => {
+  // Plaza de los Luceros y Universidad de Alicante
+  assert.equal(findNearestStations(38.3459, -0.4906, 1)[0].station.id, 'luceros');
+  assert.equal(findNearestStations(38.3868, -0.5112, 1)[0].station.id, 'universitat');
 });
 
-test('Haversine distance between Luceros and Costablanca is ~7.5 km', () => {
-  const km = haversineDistanceKm(38.3461, -0.4908, 38.3812, -0.4176);
-  assert.ok(km > 6.5 && km < 8.5, `Expected ~7.5km, got ${km}`);
-});
-
-test('URL hash encode and decode round-trip correctly', () => {
-  const h1 = encodeRouteHash('costablanca', 'L3', 1);
-  assert.equal(h1, '#costablanca/L3/luceros');
-  assert.deepEqual(decodeRouteHash(h1), {
-    stopId: 'costablanca',
-    lineSelection: 'L3',
-    direction: 1,
+test('los enlaces compartidos se codifican y se leen', () => {
+  assert.equal(encodeRouteHash('costablanca', 'L3', 1), '#costablanca/L3/luceros');
+  assert.deepEqual(decodeRouteHash('#costablanca/L3/luceros'), {
+    stopId: 'costablanca', lineSelection: 'L3', direction: 1,
   });
-
-  const h2 = encodeRouteHash('luceros', 'ALL', 0);
-  assert.deepEqual(decodeRouteHash(h2), {
-    stopId: 'luceros',
-    lineSelection: 'ALL',
-    direction: 0,
+  assert.deepEqual(decodeRouteHash('#luceros/ALL/norte'), {
+    stopId: 'luceros', lineSelection: 'ALL', direction: 0,
   });
-
   assert.equal(decodeRouteHash('#parada-inexistente/L3/0'), null);
+  assert.equal(decodeRouteHash('#%E0%A4%A'), null);
 });
 
-test('Route planner finds direct L3 route and multi-line transfer Costablanca -> Universitat', () => {
-  const direct = findBestRoute('costablanca', 'el-campello');
-  assert.ok(direct);
-  assert.equal(direct.transfers, 0);
-  assert.equal(direct.legs[0].lineId, 'L3');
-  assert.equal(direct.totalMinutes, 14);
-  assert.deepEqual(direct.zonesCrossed, ['A']);
-
-  const withTransfer = findBestRoute('costablanca', 'universitat');
-  assert.ok(withTransfer);
-  assert.equal(withTransfer.transfers, 1);
-  assert.equal(withTransfer.legs.length, 2);
-  assert.equal(withTransfer.legs[0].lineId, 'L3');
-  assert.equal(withTransfer.legs[1].lineId, 'L2');
-  assert.ok(withTransfer.totalMinutes > 35);
-
-  const interZone = findBestRoute('luceros', 'calp');
-  assert.ok(interZone);
-  assert.equal(interZone.zoneCount, 3);
-  assert.ok(interZone.transfers >= 1);
-});
-
-test('Fare calculator returns increasing prices across 1, 2, and 3 zones', () => {
-  const z1 = calculateFares(1);
-  const z2 = calculateFares(2);
-  const z3 = calculateFares(3);
-  assert.ok(z1[0].priceEur < z2[0].priceEur);
-  assert.ok(z2[0].priceEur < z3[0].priceEur);
-});
-
-test('Walk-time reachability classifies reachable, hurry, and missed accurately', () => {
-  assert.equal(getReachability(600, 5), 'reachable'); // 5 min spare
-  assert.equal(getReachability(360, 5), 'hurry');     // 1 min spare
-  assert.equal(getReachability(240, 5), 'missed');    // -1 min
-});
-
-test('Verano Tramnochador extends L3 departures past midnight', () => {
-  const late = new Date(2026, 6, 17, 23, 50, 0);
-  const normal = getUpcomingDepartures('L3', 'costablanca', 0, late, 2, 'laborable', 'normal');
-  const verano = getUpcomingDepartures('L3', 'costablanca', 0, late, 2, 'laborable', 'verano');
-  assert.equal(normal[0].departureTime, '06:22');
-  assert.equal(verano[0].isTramnochador, true);
-});
-
-test('Custom JSON schedule import validates and overrides departure times', () => {
-  const bad = parseCustomScheduleOverrides('not-json');
-  assert.equal(bad.ok, false);
-
-  const empty = parseCustomScheduleOverrides('{"L99": {}}');
-  assert.equal(empty.ok, false);
-
-  const good = parseCustomScheduleOverrides(
-    JSON.stringify({
-      L3: {
-        laborable: {
-          outbound: [{ startMinutes: 600, endMinutes: 660, everyMinutes: 15 }],
-        },
-      },
-    })
-  );
-  assert.equal(good.ok, true);
-  if (good.ok) {
-    const now = new Date(2026, 3, 15, 10, 0, 0);
-    const deps = getUpcomingDepartures('L3', 'costablanca', 0, now, 2, 'laborable', 'normal', good.data);
-    assert.equal(deps[0].departureTime, '10:18'); // 600 + 18 min offset
+test('un viaje directo no lleva transbordos y sale después de la hora pedida', () => {
+  const journeys = planJourneys('costablanca', 'luceros', day, 600);
+  assert.equal(journeys.length, 4);
+  for (const j of journeys) {
+    assert.equal(j.transfers, 0);
+    assert.ok(j.departure >= 600 && j.arrival > j.departure);
   }
+});
+
+test('el transbordo a la Universitat se hace en MARQ-Castillo con margen real', () => {
+  const [j] = planJourneys('costablanca', 'universitat', day, 600);
+  assert.deepEqual(j.legs.map((l) => l.stopIds[0]), ['costablanca', 'marq-castillo']);
+  assert.equal(j.legs[1].lineId, 'L2');
+  assert.ok(j.legs[1].departure - j.legs[0].arrival >= 2);
+});
+
+test('desde el bucle de San Juan se vuelve a Alicante por Plaza La Coruña', () => {
+  const [j] = planJourneys('londres', 'luceros', day, 600);
+  assert.equal(j.legs[1].stopIds[0], 'plaza-de-la-coruna');
+});
+
+test('ningún viaje propuesto es peor que otro en todo', () => {
+  const js = planJourneys('la-marina', 'denia', day, 480);
+  assert.ok(js.length > 0);
+  for (let i = 1; i < js.length; i++) assert.ok(js[i].arrival >= js[i - 1].arrival || js[i].transfers < js[i - 1].transfers);
+});
+
+test('zonas según el plano oficial, con las franjas T1 y T2', () => {
+  assert.deepEqual(getJourneyZones('luceros', 'venta-lanuza'), { label: 'A', fare: 'A' });
+  assert.deepEqual(getJourneyZones('el-campello', 'vila-joiosa'), { label: 'T1', fare: 1 });
+  assert.deepEqual(getJourneyZones('luceros', 'benidorm'), { label: 'AB', fare: 2 });
+  assert.deepEqual(getJourneyZones('altea', 'calp'), { label: 'T2', fare: 1 });
+  assert.deepEqual(getJourneyZones('denia', 'luceros'), { label: 'ABC', fare: 3 });
+});
+
+test('la reducción de los bonos solo se aplica en sus fechas', () => {
+  const price = (date: string) => getFares('A', date).find((f) => f.id === 'mobilis10');
+  assert.equal(price('20261231')?.reducedEur, undefined);
+  assert.equal(price('20270101')?.reducedEur, 5.4);
+  assert.equal(price('20270630')?.reducedEur, 5.4);
+  assert.equal(price('20270701')?.reducedEur, undefined);
+});
+
+test('la caminata decide si se llega', () => {
+  assert.equal(getReachability(600, 5), 'reachable');
+  assert.equal(getReachability(360, 5), 'hurry');
+  assert.equal(getReachability(240, 5), 'missed');
 });

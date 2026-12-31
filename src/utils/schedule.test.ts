@@ -1,123 +1,125 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { STATIONS, TIMETABLE, TRAM_LINES } from '../data/tramNetwork';
 import {
+  addDays,
   filterStations,
   formatCountdown,
   formatMinutesToHHMM,
-  generateDeparturesForStop,
-  getCombinedDeparturesForStop,
-  getDayType,
-  getLineStopsWindow,
-  getStopOffsetMinutes,
+  formatShortEta,
+  getBoardingStatus,
+  getDayDepartures,
+  getLocalNow,
+  getRouteStops,
+  getTripsForDate,
   getUpcomingDepartures,
-  isTerminusForDirection,
   parseFavorites,
   toggleFavorite,
 } from './schedule';
 
-test('getDayType identifies laborable, sabado, and festivo correctly', () => {
-  assert.equal(getDayType(new Date(2026, 3, 15, 10, 0)), 'laborable'); // Wednesday
-  assert.equal(getDayType(new Date(2026, 3, 18, 10, 0)), 'sabado'); // Saturday
-  assert.equal(getDayType(new Date(2026, 3, 19, 10, 0)), 'festivo'); // Sunday
-  assert.equal(getDayType(new Date(2026, 5, 24, 10, 0)), 'festivo'); // San Juan
+// Los tests usan fechas dentro del horario cargado para no caducar al renovarlo.
+const day = addDays(TIMETABLE.validFrom, 2);
+/** Instante real correspondiente a una hora de Alicante. */
+function at(dateKey: string, minutes: number): Date {
+  const iso = `${dateKey.slice(0, 4)}-${dateKey.slice(4, 6)}-${dateKey.slice(6, 8)}T00:00:00Z`;
+  const guess = new Date(Date.parse(iso) + minutes * 60_000);
+  const local = getLocalNow(guess);
+  const offset = local.seconds / 60 - (minutes % 1440) + (local.dateKey > dateKey ? 1440 : 0);
+  return new Date(guess.getTime() - offset * 60_000);
+}
+
+test('el horario cubre todos los días sin huecos y todas las líneas circulan', () => {
+  for (let d = TIMETABLE.validFrom; d <= TIMETABLE.validTo; d = addDays(d, 1)) {
+    const lines = new Set(getTripsForDate(d).map((t) => t.pattern.line));
+    assert.equal(lines.size, 6, `Faltan líneas el ${d}`);
+  }
 });
 
-test('Costablanca L3 stop offset matches both directions accurately', () => {
-  assert.equal(getStopOffsetMinutes('L3', 'costablanca', 0), 18); // from Luceros
-  assert.equal(getStopOffsetMinutes('L3', 'costablanca', 1), 14); // from El Campello (32 - 18)
-  assert.equal(getStopOffsetMinutes('L1', 'costablanca', 0), null); // L1 does not stop there
+test('cada parada tiene línea, coordenadas en la costa de Alicante y zona', () => {
+  assert.equal(STATIONS.length, Object.keys(TIMETABLE.stops).length);
+  for (const s of STATIONS) {
+    const { lat, lng } = TIMETABLE.stops[s.id];
+    assert.ok(s.lines.length > 0, s.id);
+    assert.ok(lat > 38.3 && lat < 38.9 && lng > -0.6 && lng < 0.2, s.id);
+    assert.match(s.zone, /^[ABC]/);
+  }
 });
 
-test('formatMinutesToHHMM handles wrap-around past midnight', () => {
-  assert.equal(formatMinutesToHHMM(360), '06:00');
-  assert.equal(formatMinutesToHHMM(1439), '23:59');
-  assert.equal(formatMinutesToHHMM(1445), '00:05');
+test('la hora se calcula en Alicante aunque el dispositivo use otra zona', () => {
+  assert.deepEqual(getLocalNow(new Date('2027-01-15T23:30:00Z')), { dateKey: '20270116', seconds: 1800 });
+  assert.deepEqual(getLocalNow(new Date('2027-07-15T10:00:05Z')), { dateKey: '20270715', seconds: 43205 });
 });
 
-test('formatCountdown returns crisp Spanish labels', () => {
-  assert.equal(formatCountdown(0), 'Ahora');
-  assert.equal(formatCountdown(18), 'Ahora');
+test('las próximas salidas van ordenadas y coinciden con el horario del día', () => {
+  const upcoming = getUpcomingDepartures('ALL', 'costablanca', 1, at(day, 600), 8);
+  const table = getDayDepartures('ALL', 'costablanca', 1, day).filter((d) => d.minutes >= 600);
+  assert.equal(upcoming.length, 8);
+  assert.deepEqual(
+    upcoming.map((d) => d.departureTime),
+    table.slice(0, 8).map((d) => formatMinutesToHHMM(d.minutes))
+  );
+});
+
+test('pasada la medianoche siguen apareciendo los últimos trenes del día anterior', () => {
+  const late = getDayDepartures('L3', 'costablanca', 0, day).filter((d) => d.minutes >= 1440);
+  assert.ok(late.length > 0, 'El horario debería tener trenes de madrugada');
+  const next = addDays(day, 1);
+  const [first] = getUpcomingDepartures('L3', 'costablanca', 0, at(next, 0), 1);
+  assert.equal(first.departureTime, formatMinutesToHHMM(late[0].minutes));
+  assert.equal(first.isTomorrow, false);
+});
+
+test('acabado el servicio se ofrece el primer tren del día siguiente', () => {
+  const last = getDayDepartures('L2', 'universitat', 1, day).at(-1)!;
+  const [next] = getUpcomingDepartures('L2', 'universitat', 1, at(day, last.minutes + 5), 1);
+  const [tomorrow] = getDayDepartures('L2', 'universitat', 1, addDays(day, 1));
+  assert.equal(next.isTomorrow, true);
+  assert.equal(next.departureTime, formatMinutesToHHMM(tomorrow.minutes));
+});
+
+test('distingue final de línea y bucle de sentido único', () => {
+  assert.equal(getBoardingStatus('L3', 'el-campello', 0), 'terminus');
+  assert.equal(getBoardingStatus('L4', 'londres', 0), 'ok');
+  assert.equal(getBoardingStatus('L4', 'londres', 1), 'one-way');
+  assert.equal(getBoardingStatus('L4', 'instituto', 0), 'one-way');
+  assert.equal(getDayDepartures('L4', 'londres', 1, day).length, 0);
+});
+
+test('el recorrido muestra las horas del tren elegido', () => {
+  const [dep] = getUpcomingDepartures('L3', 'costablanca', 1, at(day, 720), 1);
+  const stops = getRouteStops('L3', 'costablanca', 1, dep.trip);
+  assert.equal(stops.find((s) => s.status === 'current')?.time, dep.departureTime);
+  assert.equal(stops.at(-1)?.stopId, 'luceros');
+});
+
+test('los recorridos principales van de cabecera a cabecera', () => {
+  for (const line of Object.values(TRAM_LINES)) {
+    assert.equal(line.patterns[0].stops[0], line.originId);
+    assert.equal(line.patterns[1].stops.at(-1), line.originId);
+  }
+});
+
+test('los tiempos restantes nunca se redondean al alza', () => {
+  assert.equal(formatCountdown(10), 'Ahora');
   assert.equal(formatCountdown(45), '< 1 min');
-  assert.equal(formatCountdown(252), '4 min 12 s');
-  assert.equal(formatCountdown(4080), '1 h 08 min');
+  assert.equal(formatCountdown(125), '2 min 05 s');
+  assert.equal(formatCountdown(3720), '1 h 02 min');
+  assert.equal(formatShortEta(179), '2 min');
+  assert.equal(formatMinutesToHHMM(1450), '00:10');
 });
 
-test('generateDeparturesForStop emits strictly ascending times for Costablanca L3', () => {
-  const deps = generateDeparturesForStop('L3', 'costablanca', 0, 'laborable');
-  assert.ok(deps.length > 30);
-  for (let i = 1; i < deps.length; i++) {
-    assert.ok(deps[i] > deps[i - 1], `Expected ${deps[i]} > ${deps[i - 1]}`);
-  }
-  // First departure from Luceros is 06:04 (364) + 18 min = 06:22 (382)
-  assert.equal(deps[0], 382);
+test('la búsqueda ignora acentos y admite alias', () => {
+  assert.equal(filterStations('denia')[0].id, 'denia');
+  assert.equal(filterStations('costablanca')[0].id, 'costablanca');
+  assert.equal(filterStations('UA')[0].id, 'universitat');
+  assert.ok(filterStations('', 'L9').every((s) => s.lines.includes('L9')));
 });
 
-test('getUpcomingDepartures returns next trams sorted by arrival time', () => {
-  const now = new Date(2026, 3, 15, 10, 0, 0); // Wednesday 10:00
-  const next = getUpcomingDepartures('L3', 'costablanca', 0, now, 5, 'laborable');
-  assert.equal(next.length, 5);
-  assert.equal(next[0].destination, 'El Campello');
-  for (let i = 1; i < next.length; i++) {
-    assert.ok(next[i].secondsRemaining >= next[i - 1].secondsRemaining);
-  }
-  assert.ok(next[0].secondsRemaining >= 0 && next[0].secondsRemaining <= 1200);
-  assert.equal(next[0].isArrivingNow, true);
-});
-
-test('getUpcomingDepartures wraps to next morning late at night', () => {
-  const lateNight = new Date(2026, 3, 15, 23, 55, 0);
-  const next = getUpcomingDepartures('L3', 'costablanca', 0, lateNight, 3, 'laborable');
-  assert.equal(next.length, 3);
-  assert.equal(next[0].isTomorrow, true);
-  assert.equal(next[0].departureTime, '06:22');
-});
-
-test('getUpcomingDepartures returns empty list at final terminus for that direction', () => {
-  assert.equal(isTerminusForDirection('L3', 'el-campello', 0), true);
-  assert.equal(isTerminusForDirection('L3', 'luceros', 1), true);
-  const now = new Date(2026, 3, 15, 10, 0, 0);
-  assert.equal(getUpcomingDepartures('L3', 'el-campello', 0, now, 3).length, 0);
-});
-
-test('getCombinedDeparturesForStop merges multi-line hub Lucentum in chronological order', () => {
-  const now = new Date(2026, 3, 15, 12, 0, 0);
-  const combined = getCombinedDeparturesForStop('lucentum', 0, now, 10, 'laborable');
-  assert.equal(combined.length, 10);
-  const linesSeen = new Set(combined.map((d) => d.lineId));
-  assert.ok(linesSeen.size >= 3);
-  for (let i = 1; i < combined.length; i++) {
-    assert.ok(combined[i].secondsRemaining >= combined[i - 1].secondsRemaining);
-  }
-});
-
-test('filterStations matches ignoring accents and supports aliases and line filters', () => {
-  const denia = filterStations('denia');
-  assert.equal(denia[0].name, 'Dénia');
-  assert.ok(denia.some((s) => s.id === 'la-xara'));
-
-  const coruna = filterStations('coruna', 'L4');
-  assert.equal(coruna.length, 1);
-  assert.equal(coruna[0].id, 'plaza-de-la-coruna');
-
-  const none = filterStations('costablanca', 'L2');
-  assert.equal(none.length, 0);
-});
-
-test('getLineStopsWindow marks past, current, and upcoming stops accurately', () => {
-  const win = getLineStopsWindow('L3', 'costablanca', 0);
-  assert.equal(win.orderedStops[win.index].stopId, 'costablanca');
-  assert.equal(win.orderedStops[win.index].status, 'current');
-  assert.equal(win.orderedStops[win.index].offsetFromCurrent, 0);
-  assert.equal(win.orderedStops[0].status, 'past');
-  assert.equal(win.orderedStops[win.orderedStops.length - 1].status, 'upcoming');
-});
-
-test('favorites parsing and toggling handle invalid JSON safely', () => {
-  assert.deepEqual(parseFavorites('{bad-json'), []);
+test('los favoritos guardados se validan', () => {
+  assert.deepEqual(parseFavorites('no-json'), []);
+  assert.deepEqual(parseFavorites('[null,{"stopId":"luceros","lineId":"L9","direction":0}]'), []);
   const fav = { stopId: 'costablanca', lineId: 'L3' as const, direction: 0 as const };
-  const added = toggleFavorite([], fav);
-  assert.equal(added.length, 1);
-  assert.deepEqual(parseFavorites(JSON.stringify(added)), added);
-  const removed = toggleFavorite(added, fav);
-  assert.equal(removed.length, 0);
+  assert.deepEqual(parseFavorites(JSON.stringify([fav])), [fav]);
+  assert.deepEqual(toggleFavorite([fav], fav), []);
+  assert.deepEqual(toggleFavorite([], fav), [fav]);
 });

@@ -1,29 +1,26 @@
 import { useEffect, useMemo, useState } from 'react';
 import { BellRing, X } from 'lucide-react';
 import {
-  DEFAULT_LINE_ID,
   DEFAULT_STOP_ID,
-  DayType,
   Direction,
   LineId,
   STATION_MAP,
+  TIMETABLE,
   TramStation,
 } from './data/tramNetwork';
 import {
   FavoriteRoute,
-  SeasonMode,
   formatClockTime,
+  formatDateShort,
   getFavoriteKey,
   parseFavorites,
   toggleFavorite,
 } from './utils/schedule';
 import {
-  CustomScheduleOverrides,
   decodeRouteHash,
   encodeRouteHash,
   findNearestStations,
   formatDistance,
-  parseCustomScheduleOverrides,
 } from './utils/transitFeatures';
 import { requestBrowserNotification, triggerTramAlarm } from './utils/alarm';
 import { ActiveTab, Header } from './components/Header';
@@ -34,14 +31,13 @@ import { LinesExplorerView } from './components/LinesExplorerView';
 import { FavoritesView } from './components/FavoritesView';
 import { StationPickerModal } from './components/StationPickerModal';
 import { SettingsModal } from './components/SettingsModal';
+import { TimetableNotice } from './components/TimetableNotice';
 import { OfflineBanner } from './components/OfflineBanner';
 
 const STORAGE_FAVS_KEY = 'tram-alacant-favorites-v1';
 const STORAGE_LAST_KEY = 'tram-alacant-last-v1';
 const STORAGE_THEME_KEY = 'tram-alacant-theme-v1';
-const STORAGE_SEASON_KEY = 'tram-alacant-season-v1';
 const STORAGE_WALK_KEY = 'tram-alacant-walk-v1';
-const STORAGE_OVERRIDES_KEY = 'tram-alacant-overrides-v1';
 
 interface SavedSelection {
   stopId: string;
@@ -64,7 +60,8 @@ function loadInitialSelection(): SavedSelection {
       if (parsed && typeof parsed.stopId === 'string' && STATION_MAP[parsed.stopId]) {
         const station = STATION_MAP[parsed.stopId];
         const validLine =
-          parsed.lineSelection === 'ALL' || station.lines.includes(parsed.lineSelection)
+          (parsed.lineSelection === 'ALL' && station.lines.length > 1) ||
+          station.lines.includes(parsed.lineSelection)
             ? parsed.lineSelection
             : station.lines[0];
         return {
@@ -80,7 +77,7 @@ function loadInitialSelection(): SavedSelection {
 
   return {
     stopId: DEFAULT_STOP_ID,
-    lineSelection: DEFAULT_LINE_ID,
+    lineSelection: 'ALL',
     direction: 0,
   };
 }
@@ -96,16 +93,6 @@ function loadInitialTheme(): boolean {
   return false;
 }
 
-function loadInitialSeason(): SeasonMode {
-  try {
-    return window.localStorage.getItem(STORAGE_SEASON_KEY) === 'verano'
-      ? 'verano'
-      : 'normal';
-  } catch {
-    return 'normal';
-  }
-}
-
 function loadInitialWalk(): number {
   try {
     const val = Number(window.localStorage.getItem(STORAGE_WALK_KEY));
@@ -116,26 +103,12 @@ function loadInitialWalk(): number {
   return 0;
 }
 
-function loadInitialOverrides(): CustomScheduleOverrides | null {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_OVERRIDES_KEY);
-    if (!raw) return null;
-    const parsed = parseCustomScheduleOverrides(raw);
-    return parsed.ok ? parsed.data : null;
-  } catch {
-    return null;
-  }
-}
-
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('departures');
   const [selection, setSelection] = useState<SavedSelection>(() => loadInitialSelection());
-  const [dayTypeOverride, setDayTypeOverride] = useState<DayType | null>(null);
-  const [season, setSeason] = useState<SeasonMode>(() => loadInitialSeason());
+  /** Fecha AAAAMMDD elegida; null = hoy en vivo */
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [walkMinutes, setWalkMinutes] = useState<number>(() => loadInitialWalk());
-  const [customOverrides, setCustomOverrides] = useState<CustomScheduleOverrides | null>(() =>
-    loadInitialOverrides()
-  );
   const [isPickerOpen, setIsPickerOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isDark, setIsDark] = useState<boolean>(() => loadInitialTheme());
@@ -209,7 +182,7 @@ export default function App() {
     }
   }, [isDark]);
 
-  // Persist favorites, season, walk time, custom schedule JSON
+  // Persist favorites and walk time
   useEffect(() => {
     try {
       window.localStorage.setItem(STORAGE_FAVS_KEY, JSON.stringify(favorites));
@@ -220,32 +193,11 @@ export default function App() {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(STORAGE_SEASON_KEY, season);
-    } catch {
-      // ignore
-    }
-  }, [season]);
-
-  useEffect(() => {
-    try {
       window.localStorage.setItem(STORAGE_WALK_KEY, String(walkMinutes));
     } catch {
       // ignore
     }
   }, [walkMinutes]);
-
-  const handleSaveOverrides = (next: CustomScheduleOverrides | null) => {
-    setCustomOverrides(next);
-    try {
-      if (next) {
-        window.localStorage.setItem(STORAGE_OVERRIDES_KEY, JSON.stringify(next));
-      } else {
-        window.localStorage.removeItem(STORAGE_OVERRIDES_KEY);
-      }
-    } catch {
-      // ignore
-    }
-  };
 
   const currentFavoriteRoute: FavoriteRoute = useMemo(
     () => ({
@@ -276,7 +228,7 @@ export default function App() {
             stopId: item.station.id,
             lineSelection: item.station.lines.includes(selection.lineSelection as LineId)
               ? selection.lineSelection
-              : item.station.lines[0],
+              : defaultLine(item.station),
             direction: selection.direction,
           });
           setGpsStatus(
@@ -287,8 +239,12 @@ export default function App() {
           setGpsStatus('No se encontraron paradas cercanas.');
         }
       },
-      () => {
-        setGpsStatus('Permiso de ubicación denegado. Puedes elegirla en el buscador.');
+      (err) => {
+        setGpsStatus(
+          err.code === err.PERMISSION_DENIED
+            ? 'Permiso de ubicación denegado. Puedes elegir la parada en el buscador.'
+            : 'No se pudo obtener tu ubicación. Puedes elegir la parada en el buscador.'
+        );
         window.setTimeout(() => setGpsStatus(null), 5000);
       },
       { enableHighAccuracy: true, timeout: 8000 }
@@ -312,8 +268,9 @@ export default function App() {
           url: shareUrl,
         });
         return true;
-      } catch {
-        // user cancelled or not supported — fall through to clipboard
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return false;
+        // no se pudo compartir: se copia al portapapeles
       }
     }
 
@@ -342,7 +299,7 @@ export default function App() {
     ) {
       nextLine = selection.lineSelection;
     } else {
-      nextLine = station.lines[0];
+      nextLine = defaultLine(station);
     }
     setSelection({
       stopId: station.id,
@@ -352,7 +309,10 @@ export default function App() {
     setActiveTab('departures');
   };
 
-  const handleOpenStop = (stopId: string, lineId: LineId, dir: Direction = 0) => {
+  const defaultLine = (station: TramStation): LineId | 'ALL' =>
+    station.lines.length > 1 ? 'ALL' : station.lines[0];
+
+  const handleOpenStop = (stopId: string, lineId: LineId | 'ALL', dir: Direction = 0) => {
     setSelection({
       stopId,
       lineSelection: lineId,
@@ -385,6 +345,7 @@ export default function App() {
       />
 
       <OfflineBanner />
+      <TimetableNotice now={now} />
 
       {alarmBanner && (
         <div
@@ -414,10 +375,8 @@ export default function App() {
             stopId={selection.stopId}
             lineSelection={selection.lineSelection}
             direction={selection.direction}
-            dayTypeOverride={dayTypeOverride}
-            season={season}
+            selectedDate={selectedDate}
             walkMinutes={walkMinutes}
-            customOverrides={customOverrides}
             now={now}
             isFavorite={isCurrentFavorite}
             activeAlarm={activeAlarm}
@@ -434,7 +393,7 @@ export default function App() {
                 direction: prev.direction === 0 ? 1 : 0,
               }))
             }
-            onChangeDayType={setDayTypeOverride}
+            onChangeDate={setSelectedDate}
             onToggleFavorite={() =>
               setFavorites((prev) => toggleFavorite(prev, currentFavoriteRoute))
             }
@@ -448,24 +407,18 @@ export default function App() {
           <JourneyPlannerView
             initialFromId={selection.stopId}
             now={now}
-            dayTypeOverride={dayTypeOverride}
-            season={season}
-            customOverrides={customOverrides ?? undefined}
             onOpenStop={handleOpenStop}
           />
         )}
 
         {activeTab === 'lines' && (
-          <LinesExplorerView onOpenStop={(id, lid) => handleOpenStop(id, lid, 0)} />
+          <LinesExplorerView now={now} onOpenStop={handleOpenStop} />
         )}
 
         {activeTab === 'favorites' && (
           <FavoritesView
             favorites={favorites}
             now={now}
-            dayTypeOverride={dayTypeOverride ?? undefined}
-            season={season}
-            customOverrides={customOverrides ?? undefined}
             onOpenFavorite={handleOpenFavorite}
             onRemoveFavorite={(fav) => {
               const key = getFavoriteKey(fav);
@@ -484,8 +437,8 @@ export default function App() {
 
       <footer className="hidden md:block border-t border-slate-200/70 dark:border-slate-800/70 py-5 px-6">
         <div className="max-w-6xl mx-auto flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-          <span>TRAM Alacant · PWA offline y sin servidor</span>
-          <span>Datos base orientativos · Compatible con GitHub Pages</span>
+          <span>Horarios: FGV · TRAM d&apos;Alacant ({formatDateShort(TIMETABLE.checkedAt)})</span>
+          <span>App no oficial, sin relación con FGV</span>
         </div>
       </footer>
 
@@ -506,12 +459,8 @@ export default function App() {
       <SettingsModal
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
-        season={season}
-        onChangeSeason={setSeason}
         walkMinutes={walkMinutes}
         onChangeWalkMinutes={setWalkMinutes}
-        customOverrides={customOverrides}
-        onSaveCustomOverrides={handleSaveOverrides}
       />
     </div>
   );

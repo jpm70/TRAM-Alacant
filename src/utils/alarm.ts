@@ -49,10 +49,11 @@ export function triggerTramAlarm(): void {
 export function requestBrowserNotification(title: string, body: string): void {
   if (typeof Notification === 'undefined') return;
   if (Notification.permission === 'granted') {
-    try {
-      new Notification(title, { body, icon: './pwa-192x192.png' });
-    } catch {
-      // ignore
-    }
+    const options = { body, icon: './pwa-192x192.png' };
+    // Chrome en Android solo admite notificaciones a través del service worker.
+    navigator.serviceWorker
+      ?.getRegistration()
+      .then((reg) => (reg ? reg.showNotification(title, options) : void new Notification(title, options)))
+      .catch(() => {});
   }
 }
